@@ -207,7 +207,7 @@ export default {
           )
           .run();
 
-        await sendNtfyNotification(
+        const ntfy = await sendNtfyNotification(
           env,
           summaryItems,
           triggerSource,
@@ -215,7 +215,7 @@ export default {
           payload.errorMessage
         );
 
-        return json({ ok: true, runId, recordedProducts: summaryItems.length });
+        return json({ ok: true, runId, recordedProducts: summaryItems.length, ntfy });
       }
 
       return json({ error: 'Not found' }, 404);
@@ -433,6 +433,30 @@ export default {
           .all();
 
         return json({ history: history.results, offers: offers.results });
+      }
+
+      if (method === 'POST' && path === '/api/test-notify') {
+        const result = await sendNtfyNotification(
+          env,
+          [
+            {
+              productName: 'Test Notification',
+              brand: 'Ski Tracker',
+              bestTotalSek: 999,
+              previousBestSek: null,
+              targetPriceSek: null,
+              bestStore: 'ntfy.sh',
+              matchedSize: 'L',
+              bestUrl: url.origin,
+            },
+          ],
+          'manual',
+          'completed'
+        );
+        if (!result.sent) {
+          return json({ error: result.error || `ntfy failed (${result.status})` }, 502);
+        }
+        return json({ ok: true, status: result.status });
       }
 
       if (method === 'POST' && path === '/api/check-now') {

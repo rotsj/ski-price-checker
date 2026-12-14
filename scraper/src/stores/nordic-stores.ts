@@ -1,5 +1,5 @@
 import type { BrowserContext } from 'playwright';
-import { matchesProductQuery } from '../matcher.js';
+import { buildSearchQuery, matchesProductQuery } from '../matcher.js';
 import type { ExchangeRates, ScrapedOffer, WatchlistProduct } from '../types.js';
 import { dismissCookieBanner, verifyAndBuildOffer, type StoreAdapter } from './base.js';
 
@@ -14,6 +14,14 @@ interface NordicStoreConfig {
 }
 
 const NORDIC_STORES: NordicStoreConfig[] = [
+  {
+    name: 'Intersport',
+    country: 'SE',
+    currency: 'SEK',
+    defaultShippingSek: 49,
+    buildSearchUrl: (q) => `https://www.intersport.se/sok?q=${q}`,
+    productLinkPattern: /intersport\.se\/products\//i,
+  },
   {
     name: 'Outnorth',
     country: 'SE',
@@ -51,8 +59,8 @@ const NORDIC_STORES: NordicStoreConfig[] = [
     country: 'SE',
     currency: 'SEK',
     defaultShippingSek: 59,
-    buildSearchUrl: (q) => `https://www.skistore.se/sv/search?q=${q}`,
-    productLinkPattern: /skistore\.se\/sv\/.+/i,
+    buildSearchUrl: (q) => `https://skistore.se/search?q=${q}`,
+    productLinkPattern: /skistore\.se\/products\//i,
   },
   {
     name: 'Bergfreunde',
@@ -126,26 +134,37 @@ function createNordicStoreAdapter(cfg: NordicStoreConfig): StoreAdapter {
       const page = await context.newPage();
       const offers: ScrapedOffer[] = [];
       try {
-        const query = encodeURIComponent(`${product.brand} ${product.modelKeywords}`);
+        const query = encodeURIComponent(buildSearchQuery(product));
         await page.goto(cfg.buildSearchUrl(query), {
           waitUntil: 'domcontentloaded',
           timeout: 15000,
         });
         await dismissCookieBanner(page);
+        await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
         await page.waitForTimeout(1500);
 
         const candidateLinks = await page.evaluate((patternStr) => {
           const regex = new RegExp(patternStr, 'i');
+          const root = document.querySelector('main, [role="main"]') || document.body;
           const seen = new Set<string>();
           const links: Array<{ href: string; text: string }> = [];
-          for (const a of Array.from(document.querySelectorAll('a[href]'))) {
+          for (const a of Array.from(root.querySelectorAll('a[href]'))) {
+            if (a.closest('header, nav, footer')) continue;
             const href = (a as HTMLAnchorElement).href;
             if (!href || seen.has(href) || !regex.test(href)) continue;
-            const text = (a.textContent || a.getAttribute('aria-label') || '').trim();
+            const cardText = a.closest('article, li, [class*="product" i], [class*="card" i]')?.textContent || '';
+            const imgAlt = a.querySelector('img')?.getAttribute('alt') || '';
+            const text = (
+              a.textContent ||
+              a.getAttribute('aria-label') ||
+              a.getAttribute('title') ||
+              imgAlt ||
+              cardText
+            ).trim();
             if (text.length < 4) continue;
             seen.add(href);
             links.push({ href, text });
-            if (links.length >= 20) break;
+            if (links.length >= 25) break;
           }
           return links;
         }, cfg.productLinkPattern.source);
@@ -153,6 +172,8 @@ function createNordicStoreAdapter(cfg: NordicStoreConfig): StoreAdapter {
         const matchingUrls = candidateLinks
           .filter((l) => matchesProductQuery(l.text, product))
           .slice(0, 2);
+
+        console.log(`[${cfg.name}] candidates=${candidateLinks.length} matching=${matchingUrls.length}`);
 
         for (const item of matchingUrls) {
           const detailPage = await context.newPage();

@@ -454,6 +454,7 @@ export function renderDashboardHtml(title: string): string {
       <div class="actions">
         <button type="button" id="add-btn" class="primary">+ Add Product</button>
         <button type="button" id="check-now-btn">Check Now</button>
+        <button type="button" id="test-notify-btn">Test Push</button>
         <button type="button" id="logout-btn">Sign out</button>
       </div>
     </header>
@@ -773,6 +774,23 @@ export function renderDashboardHtml(title: string): string {
           await loadDashboard();
         } else {
           showStatus(data.error || 'Failed to trigger price check.');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('test-notify-btn').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      showStatus('Sending test push to ntfy.sh…');
+      try {
+        const res = await fetch('/api/test-notify', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          showStatus('Test notification sent! Check your iPhone ntfy app.');
+        } else {
+          showStatus('Push failed: ' + (data.error || res.status));
         }
       } finally {
         btn.disabled = false;

@@ -18,6 +18,16 @@ function normalizeToken(text: string): string {
     .trim();
 }
 
+export function buildSearchQuery(product: WatchlistProduct): string {
+  const brand = product.brand.trim();
+  const keywords = product.modelKeywords.trim();
+  if (!brand) return keywords;
+  if (keywords.toLowerCase().includes(brand.toLowerCase())) {
+    return keywords;
+  }
+  return `${brand} ${keywords}`.trim();
+}
+
 export function normalizeSize(size: string): string {
   return size
     .toLowerCase()
@@ -74,7 +84,7 @@ export function matchesProductQuery(title: string, product: WatchlistProduct): b
   const keywords = product.modelKeywords
     .split(/[\s,]+/)
     .map(normalizeToken)
-    .filter((k) => k.length >= 2);
+    .filter((k) => k.length >= 2 && k !== normBrand);
 
   if (keywords.length === 0) return true;
 
@@ -85,7 +95,7 @@ export function matchesProductQuery(title: string, product: WatchlistProduct): b
     }
   }
 
-  // Require all keywords for short queries (<=2), or at least 75% for longer queries
-  const minRequired = keywords.length <= 2 ? keywords.length : Math.ceil(keywords.length * 0.75);
+  // Require all keywords for short queries (<=2), or at least 65% (min 2) for longer queries
+  const minRequired = keywords.length <= 2 ? keywords.length : Math.max(2, Math.ceil(keywords.length * 0.65));
   return matchedCount >= minRequired;
 }

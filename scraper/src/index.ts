@@ -51,6 +51,8 @@ async function postResults(payload: {
     const text = await res.text();
     throw new Error(`Failed to post results (${res.status}): ${text}`);
   }
+  const body = await res.json().catch(() => ({}));
+  console.log('Worker results response:', JSON.stringify(body));
 }
 
 async function main(): Promise<void> {
@@ -90,7 +92,10 @@ async function main(): Promise<void> {
     ...nordicStoreAdapters,
   ];
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({
+    headless: true,
+    args: ['--disable-blink-features=AutomationControlled'],
+  });
   const context = await browser.newContext({
     locale: 'sv-SE',
     timezoneId: 'Europe/Stockholm',

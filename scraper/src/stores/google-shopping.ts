@@ -1,5 +1,5 @@
 import type { BrowserContext } from 'playwright';
-import { matchesProductQuery } from '../matcher.js';
+import { buildSearchQuery, matchesProductQuery } from '../matcher.js';
 import type { ExchangeRates, ScrapedOffer, WatchlistProduct } from '../types.js';
 import { dismissCookieBanner, verifyAndBuildOffer, type StoreAdapter } from './base.js';
 
@@ -16,7 +16,7 @@ export const googleShoppingAdapter: StoreAdapter = {
     const page = await context.newPage();
     const offers: ScrapedOffer[] = [];
     try {
-      const query = encodeURIComponent(`${product.brand} ${product.modelKeywords}`);
+      const query = encodeURIComponent(buildSearchQuery(product));
       await page.goto(`https://www.google.se/search?tbm=shop&hl=sv&gl=se&q=${query}`, {
         waitUntil: 'domcontentloaded',
         timeout: 15000,

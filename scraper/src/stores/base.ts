@@ -65,11 +65,21 @@ export async function extractProductPageDetails(
     let ldPrice: number | null = null;
     let ldCurrency: string | null = null;
 
-    const visitNode = (node: unknown): void => {
-      if (!node || typeof node !== 'object') return;
+    const queue: unknown[] = [];
+    for (const s of ldScripts) {
+      try {
+        queue.push(JSON.parse(s.textContent || ''));
+      } catch {
+        // ignore invalid JSON-LD
+      }
+    }
+
+    while (queue.length > 0) {
+      const node = queue.shift();
+      if (!node || typeof node !== 'object') continue;
       if (Array.isArray(node)) {
-        node.forEach(visitNode);
-        return;
+        for (const item of node) queue.push(item);
+        continue;
       }
       const obj = node as Record<string, unknown>;
       const type = String(obj['@type'] || '');
@@ -86,9 +96,6 @@ export async function extractProductPageDetails(
           if (Number.isFinite(p) && p > 0 && ldPrice === null) {
             ldPrice = p;
             ldCurrency = String(obj.priceCurrency || '');
-          }
-          if (typeof obj.sku === 'string' && obj.sku.length <= 12) {
-            // sometimes size is in sibling Product.size
           }
         }
       }
@@ -108,15 +115,7 @@ export async function extractProductPageDetails(
       }
 
       for (const val of Object.values(obj)) {
-        if (val && typeof val === 'object') visitNode(val);
-      }
-    };
-
-    for (const s of ldScripts) {
-      try {
-        visitNode(JSON.parse(s.textContent || ''));
-      } catch {
-        // ignore invalid JSON-LD
+        if (val && typeof val === 'object') queue.push(val);
       }
     }
 
@@ -143,6 +142,9 @@ export async function extractProductPageDetails(
       sizeSel,
       '[data-testid*="size" i] button:not([disabled])',
       '[class*="size" i] button:not([disabled])',
+      '[class*="size" i] label',
+      '[class*="size" i] [role="radio"]:not([aria-disabled="true"])',
+      '[class*="size" i] li:not([class*="disabled" i]):not([class*="out" i])',
       'select[name*="size" i] option:not([disabled])',
       'select[id*="size" i] option:not([disabled])',
       '[data-size]:not([disabled]):not([aria-disabled="true"])',
@@ -169,7 +171,11 @@ export async function extractProductPageDetails(
         )
           .replace(/\(slutsåld\)|\(out of stock\)/gi, '')
           .trim();
-        if (txt && txt.length <= 18 && !/välj|choose|select/i.test(txt)) {
+        if (
+          txt &&
+          txt.length <= 18 &&
+          !/välj|choose|select|storlekstabell|size guide|size chart/i.test(txt)
+        ) {
           domSizes.push(txt);
         }
       }
@@ -228,12 +234,23 @@ export async function verifyAndBuildOffer(
     await page.goto(meta.url, { waitUntil: 'domcontentloaded', timeout: 15000 });
     await page.waitForTimeout(1000);
     const details = await extractProductPageDetails(page, meta.defaultCurrency, meta.sizeSelector);
-    if (!details || details.priceAmount === null) return null;
+    if (!details || details.priceAmount === null) {
+      console.log(`[${meta.storeName}] Skip ${meta.url}: missing title/price`);
+      return null;
+    }
 
-    if (!matchesProductQuery(details.title, product)) return null;
+    if (!matchesProductQuery(details.title, product)) {
+      console.log(`[${meta.storeName}] Skip "${details.title}": title mismatch`);
+      return null;
+    }
 
     const matchedSize = matchAvailableSize(details.inStockSizes, product.sizes);
-    if (!matchedSize) return null;
+    if (!matchedSize) {
+      console.log(
+        `[${meta.storeName}] Skip "${details.title}": size mismatch (found: ${details.inStockSizes.join(', ') || 'none'})`
+      );
+      return null;
+    }
 
     const priceSek = toSek(details.priceAmount, details.currency, rates);
     const shippingSek = priceSek >= 999 ? 0 : meta.defaultShippingSek;
@@ -252,7 +269,8 @@ export async function verifyAndBuildOffer(
       inStock: true,
       url: page.url(),
     };
-  } catch {
+  } catch (err) {
+    console.warn(`[${meta.storeName}] Error on ${meta.url}:`, err instanceof Error ? err.message : err);
     return null;
   }
 }

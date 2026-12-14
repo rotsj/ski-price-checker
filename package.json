@@ -1,0 +1,14 @@
+{
+  "name": "ski-price-tracker",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Zero-cost Nordic ski gear price tracker on Cloudflare Workers + D1 + GitHub Actions Playwright + ntfy.sh",
+  "scripts": {
+    "dev:worker": "npm --prefix worker run dev",
+    "deploy:worker": "npm --prefix worker run deploy",
+    "typecheck:worker": "npm --prefix worker run typecheck",
+    "typecheck:scraper": "npm --prefix scraper run typecheck",
+    "test:scraper": "npm --prefix scraper test",
+    "typecheck": "npm run typecheck:worker && npm run typecheck:scraper"
+  }
+}

@@ -1,0 +1,23 @@
+name = "ski-price-tracker"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ski_prices_db"
+database_id = "3c9dd030-dc9b-4ad0-93ce-48e73494cd53"
+migrations_dir = "migrations"
+
+[vars]
+GITHUB_REPO = "rotsj/ski-price-checker"
+GITHUB_WORKFLOW_FILE = "price-check.yml"
+GITHUB_REF = "main"
+NTFY_SERVER = "https://ntfy.sh"
+APP_TITLE = "Ski Gear Price Tracker"
+
+# Required secrets (set via `wrangler secret put <NAME>`):
+# - APP_PASSPHRASE        (Passphrase to log into the web dashboard)
+# - SESSION_SECRET        (Random 32+ char string for signing session cookies)
+# - SCRAPER_API_SECRET    (Shared bearer token for GitHub Actions -> Worker API)
+# - GITHUB_TOKEN          (Fine-grained PAT with Actions:write to trigger workflow_dispatch)
+# - NTFY_TOPIC            (Secret ntfy.sh topic name, e.g. ski-prices-a8f3k2)

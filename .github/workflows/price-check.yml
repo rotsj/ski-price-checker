@@ -1,0 +1,48 @@
+name: Ski Price Check
+
+on:
+  schedule:
+    # Runs every 4 hours
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Cloudflare D1 run ID'
+        required: false
+        default: ''
+      trigger_source:
+        description: 'Trigger source (cron or manual)'
+        required: false
+        default: 'manual'
+
+jobs:
+  scrape-prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: scraper/package-lock.json
+
+      - name: Install scraper dependencies
+        working-directory: scraper
+        run: npm install
+
+      - name: Install Playwright Chromium
+        working-directory: scraper
+        run: npx playwright install chromium --with-deps
+
+      - name: Run Nordic ski price scraper
+        working-directory: scraper
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          SCRAPER_API_SECRET: ${{ secrets.SCRAPER_API_SECRET }}
+          RUN_ID: ${{ github.event.inputs.run_id }}
+          TRIGGER_SOURCE: ${{ github.event.inputs.trigger_source || 'cron' }}
+        run: npm run scrape

@@ -1,17 +1,14 @@
-export interface WatchlistProduct {
-  id: number;
-  name: string;
-  brand: string;
-  modelKeywords: string;
-  sizes: string[];
-  negativeKeywords: string;
-  targetPriceSek: number | null;
-}
+export * from './domain/spec.js';
+export * from './domain/models.js';
+export type { WatchlistProduct, ProductSpecification } from './domain/spec.js';
 
+/**
+ * Legacy flat offer payload shape retained for backward compatibility where needed.
+ */
 export interface ScrapedOffer {
   productId: number;
   storeName: string;
-  storeCountry: 'SE' | 'NO' | 'DK' | 'EU';
+  storeCountry: 'SE' | 'NO' | 'DK' | 'FI' | 'EU';
   source: 'prisjakt' | 'google_shopping' | 'direct_store';
   productTitle: string;
   matchedSize: string;
@@ -21,11 +18,4 @@ export interface ScrapedOffer {
   totalSek: number;
   inStock: boolean;
   url: string;
-}
-
-export interface ExchangeRates {
-  SEK: number;
-  NOK: number;
-  DKK: number;
-  EUR: number;
 }

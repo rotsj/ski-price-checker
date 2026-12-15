@@ -61,7 +61,7 @@ const SHARED_CSS = `
   }
 
   .container {
-    max-width: 1040px;
+    max-width: 1080px;
     margin-inline: auto;
     padding-block: 1.25rem 3rem;
   }
@@ -125,7 +125,7 @@ const SHARED_CSS = `
     cursor: not-allowed;
   }
 
-  button:focus-visible, input:focus-visible, a:focus-visible, .table-wrapper:focus-visible {
+  button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible, .table-wrapper:focus-visible {
     outline: 3px solid var(--accent);
     outline-offset: 2px;
   }
@@ -165,9 +165,9 @@ const SHARED_CSS = `
     width: 100%;
     border-collapse: separate;
     border-spacing: 0;
-    --label-2: "Sizes";
-    --label-3: "Best Price";
-    --label-4: "Store";
+    --label-2: "Spec / Sizes";
+    --label-3: "Best Verified Price";
+    --label-4: "Store & Status";
     --label-5: "Target";
     --label-6: "Actions";
   }
@@ -198,7 +198,7 @@ const SHARED_CSS = `
     display: inline-block;
     padding: 0.2rem 0.5rem;
     border-radius: 999px;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     font-weight: 600;
     background: var(--surface-alt);
   }
@@ -213,9 +213,21 @@ const SHARED_CSS = `
     color: var(--warn);
   }
 
+  .badge.danger {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+
+  .badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-top: 0.3rem;
+  }
+
   .muted {
     color: var(--muted);
-    font-size: 0.88rem;
+    font-size: 0.86rem;
   }
 
   .row-actions {
@@ -230,7 +242,7 @@ const SHARED_CSS = `
     font-size: 0.9rem;
   }
 
-  @container (width < 640px) {
+  @container (width < 680px) {
     table, thead, tbody, tr, th, td {
       display: block;
     }
@@ -271,7 +283,7 @@ const SHARED_CSS = `
   }
 
   dialog {
-    width: min(520px, calc(100vw - 2rem));
+    width: min(600px, calc(100vw - 2rem));
     max-height: 90dvh;
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -308,19 +320,19 @@ const SHARED_CSS = `
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
-    margin-block-end: 1rem;
+    margin-block-end: 0.9rem;
   }
 
   .form-field label {
     font-weight: 600;
-    font-size: 0.95rem;
+    font-size: 0.92rem;
   }
 
-  input[type="text"], input[type="password"], input[type="number"] {
+  input[type="text"], input[type="password"], input[type="number"], textarea {
     font: inherit;
     font-size: max(1rem, 1em);
-    min-height: 48px;
-    padding: 0.65rem 0.75rem;
+    min-height: 44px;
+    padding: 0.6rem 0.75rem;
     border-radius: 8px;
     border: 1px solid var(--border);
     background: var(--bg);
@@ -328,8 +340,32 @@ const SHARED_CSS = `
     width: 100%;
   }
 
+  textarea {
+    min-height: 76px;
+    resize: vertical;
+  }
+
   input:user-invalid {
     border-color: var(--danger);
+  }
+
+  details.spec-details {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.65rem 0.85rem;
+    margin-block-end: 1rem;
+    background: var(--surface-alt);
+  }
+
+  details.spec-details summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.94rem;
+    padding-block: 0.2rem;
+  }
+
+  details.spec-details[open] summary {
+    margin-bottom: 0.8rem;
   }
 
   .dialog-footer {
@@ -339,19 +375,27 @@ const SHARED_CSS = `
     margin-block-start: 1.25rem;
   }
 
-  .runs-list {
+  .runs-list, .offer-list {
     list-style: none;
     padding: 0;
-    margin: 0;
+    margin: 0 0 1rem 0;
     display: grid;
     gap: 0.5rem;
   }
 
-  .runs-list li {
-    padding: 0.6rem 0.8rem;
+  .runs-list li, .offer-list li {
+    padding: 0.65rem 0.8rem;
     border-radius: 8px;
     background: var(--surface-alt);
     font-size: 0.9rem;
+  }
+
+  .section-heading {
+    font-size: 0.95rem;
+    margin: 1rem 0 0.45rem;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
   }
 `;
 
@@ -369,7 +413,7 @@ export function renderLoginHtml(title: string): string {
   <main class="container" style="max-width: 440px; padding-block-start: 4rem;">
     <section class="card">
       <h1 style="margin-top: 0;">${safeTitle}</h1>
-      <p class="muted">Enter your passphrase to view your ski gear watchlist and trigger price checks.</p>
+      <p class="muted">Enter your passphrase to view your watchlist and trigger verified price checks.</p>
       <div id="login-status" class="status-banner" role="status" aria-live="polite" hidden></div>
       <form id="login-form" method="POST" action="/api/login">
         <div class="form-field">
@@ -449,7 +493,7 @@ export function renderDashboardHtml(title: string): string {
     <header class="topbar">
       <div>
         <h1>${safeTitle}</h1>
-        <p class="muted" style="margin: 0.15rem 0 0;">Swedish &amp; Nordic stores • Exact size in stock • SEK</p>
+        <p class="muted" style="margin: 0.15rem 0 0;">Nordic Discovery &amp; Retailer-Level Variant Verification • SEK</p>
       </div>
       <div class="actions">
         <button type="button" id="add-btn" class="primary">+ Add Product</button>
@@ -463,17 +507,17 @@ export function renderDashboardHtml(title: string): string {
 
     <main>
       <section aria-labelledby="watchlist-heading" style="margin-block-end: 1.5rem;">
-        <h2 id="watchlist-heading" style="font-size: 1.1rem; margin-block: 0 0.65rem;">Watchlist &amp; Best Prices</h2>
+        <h2 id="watchlist-heading" style="font-size: 1.1rem; margin-block: 0 0.65rem;">Watchlist &amp; Verified Prices</h2>
         <div tabindex="0" role="region" aria-labelledby="watchlist-heading" class="table-wrapper">
           <table>
             <thead>
               <tr>
-                <th>Product</th>
-                <th>Sizes</th>
-                <th>Best Price (SEK)</th>
-                <th>Store</th>
-                <th>Target</th>
-                <th>Actions</th>
+                <th scope="col">Product</th>
+                <th scope="col">Spec / Sizes</th>
+                <th scope="col">Best Verified Price</th>
+                <th scope="col">Store &amp; Status</th>
+                <th scope="col">Target</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody id="products-tbody">
@@ -484,7 +528,7 @@ export function renderDashboardHtml(title: string): string {
       </section>
 
       <section class="card" aria-labelledby="runs-heading">
-        <h2 id="runs-heading" style="font-size: 1.05rem; margin-block: 0 0.65rem;">Recent Price Checks (4h Cron &amp; Manual)</h2>
+        <h2 id="runs-heading" style="font-size: 1.05rem; margin-block: 0 0.65rem;">Recent Price Checks</h2>
         <ul id="runs-list" class="runs-list">
           <li class="muted">Loading runs…</li>
         </ul>
@@ -502,28 +546,53 @@ export function renderDashboardHtml(title: string): string {
       <input type="hidden" id="prod-id" name="id">
       <div class="form-field">
         <label for="prod-brand">Brand *</label>
-        <input id="prod-brand" name="brand" type="text" required placeholder="e.g. Icebreaker" autofocus>
+        <input id="prod-brand" name="brand" type="text" required placeholder="e.g. Oakley" autofocus>
       </div>
       <div class="form-field">
         <label for="prod-name">Display Name *</label>
-        <input id="prod-name" name="name" type="text" required placeholder="e.g. 260 Tech Merino Base Layer">
+        <input id="prod-name" name="name" type="text" required placeholder="e.g. Flight Deck L Goggles">
       </div>
       <div class="form-field">
-        <label for="prod-keywords">Model / Search Keywords *</label>
-        <input id="prod-keywords" name="modelKeywords" type="text" required placeholder="e.g. 260 tech ls half zip merino">
+        <label for="prod-keywords">Model / Family Keywords *</label>
+        <input id="prod-keywords" name="modelKeywords" type="text" required placeholder="e.g. Flight Deck">
       </div>
       <div class="form-field">
-        <label for="prod-sizes">Desired Sizes (comma-separated) *</label>
-        <input id="prod-sizes" name="sizes" type="text" required placeholder="e.g. M, L">
+        <label for="prod-sizes">Required Size(s) (comma-separated) *</label>
+        <input id="prod-sizes" name="sizes" type="text" required placeholder="e.g. L  or  M, L">
       </div>
       <div class="form-field">
-        <label for="prod-neg">Negative Keywords (optional)</label>
-        <input id="prod-neg" name="negativeKeywords" type="text" placeholder="e.g. kids junior women">
+        <label for="prod-neg">Excluded Keywords (optional)</label>
+        <input id="prod-neg" name="negativeKeywords" type="text" placeholder="e.g. kids, junior, women">
       </div>
       <div class="form-field">
         <label for="prod-target">Target Price SEK (optional)</label>
-        <input id="prod-target" name="targetPriceSek" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 900">
+        <input id="prod-target" name="targetPriceSek" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 1400">
       </div>
+
+      <details class="spec-details" id="spec-details">
+        <summary>Advanced Product Specification (attributes, alternatives, exclusions)</summary>
+        <div class="form-field">
+          <label for="spec-type">Product Type (optional)</label>
+          <input id="spec-type" type="text" placeholder="e.g. goggles, helmet, jacket, base_layer, gloves">
+        </div>
+        <div class="form-field">
+          <label for="spec-excluded-types">Excluded Product Types (comma-separated)</label>
+          <input id="spec-excluded-types" type="text" placeholder="e.g. replacement_lens, case">
+        </div>
+        <div class="form-field">
+          <label for="spec-required">Additional Required Attributes (one per line: key = val1 | val2)</label>
+          <textarea id="spec-required" placeholder="lens = Prizm Snow Torch Iridium | Prizm Snow Garnet"></textarea>
+        </div>
+        <div class="form-field">
+          <label for="spec-preferred">Preferred Attributes (one per line: key = val1, val2)</label>
+          <textarea id="spec-preferred" placeholder="strapColour = black, navy"></textarea>
+        </div>
+        <div class="form-field">
+          <label for="spec-identifiers">Identifiers (optional, comma-separated GTIN / MPN)</label>
+          <input id="spec-identifiers" type="text" placeholder="e.g. OO7050-33, 888392404152">
+        </div>
+      </details>
+
       <div class="dialog-footer">
         <button type="button" id="product-cancel-btn">Cancel</button>
         <button type="submit" class="primary">Save Product</button>
@@ -534,7 +603,7 @@ export function renderDashboardHtml(title: string): string {
   <!-- Offers & History Modal -->
   <dialog id="history-dialog" closedby="any" aria-labelledby="history-dialog-title">
     <div class="dialog-header">
-      <h1 id="history-dialog-title">Offers &amp; Price History</h1>
+      <h1 id="history-dialog-title">Verification Results &amp; History</h1>
       <button type="button" id="history-dialog-close" aria-label="Close dialog" autofocus>✕</button>
     </div>
     <div id="history-dialog-body">Loading…</div>
@@ -567,7 +636,6 @@ export function renderDashboardHtml(title: string): string {
       statusBanner.hidden = false;
     }
 
-    // Light-dismiss fallback for browsers without closedby="any" (e.g. Safari)
     if (!('closedBy' in HTMLDialogElement.prototype)) {
       const isOutside = (e, dlg) => {
         const r = dlg.getBoundingClientRect();
@@ -588,6 +656,101 @@ export function renderDashboardHtml(title: string): string {
       return div.innerHTML;
     }
 
+    function formatPriceSummary(offer) {
+      if (!offer) return '';
+      const priceSek = offer.price_sek != null ? Math.round(offer.price_sek) : null;
+      const totalSek = offer.confirmed_total_sek != null
+        ? Math.round(offer.confirmed_total_sek)
+        : (offer.total_sek != null ? Math.round(offer.total_sek) : null);
+
+      if (offer.shipping_status === 'unknown') {
+        return (priceSek != null ? priceSek + ' SEK' : '—') + ' <span class="muted">(+ shipping unknown)</span>';
+      }
+      if (offer.shipping_status === 'free' && totalSek != null) {
+        return totalSek + ' SEK <span class="muted">(free shipping)</span>';
+      }
+      if (offer.shipping_status === 'confirmed' && totalSek != null && offer.shipping_sek != null) {
+        return totalSek + ' SEK <span class="muted">(' + priceSek + ' + ' + Math.round(offer.shipping_sek) + ' ship)</span>';
+      }
+      return totalSek != null ? totalSek + ' SEK' : '—';
+    }
+
+    function parseSpecLines(text, delimiter) {
+      const result = {};
+      for (const rawLine of String(text || '').split('\\n')) {
+        const line = rawLine.trim();
+        if (!line || !line.includes('=')) continue;
+        const idx = line.indexOf('=');
+        const key = line.slice(0, idx).trim();
+        const rhs = line.slice(idx + 1).trim();
+        if (!key || !rhs) continue;
+        const vals = rhs.split(delimiter).map((v) => v.trim()).filter(Boolean);
+        if (vals.length === 0) continue;
+        result[key] = vals;
+      }
+      return result;
+    }
+
+    function buildSpecFromForm() {
+      const brand = document.getElementById('prod-brand').value.trim();
+      const model = document.getElementById('prod-keywords').value.trim();
+      const sizes = document.getElementById('prod-sizes').value.split(',').map((s) => s.trim()).filter(Boolean);
+      const negKeywords = document.getElementById('prod-neg').value.split(/[\\s,]+/).map((s) => s.trim()).filter(Boolean);
+      const productType = document.getElementById('spec-type').value.trim();
+      const excludedTypes = document.getElementById('spec-excluded-types').value.split(',').map((s) => s.trim()).filter(Boolean);
+      const reqExtra = parseSpecLines(document.getElementById('spec-required').value, '|');
+      const prefMap = parseSpecLines(document.getElementById('spec-preferred').value, ',');
+      const idsRaw = document.getElementById('spec-identifiers').value.split(',').map((s) => s.trim()).filter(Boolean);
+
+      const hasAdvanced = productType || excludedTypes.length || Object.keys(reqExtra).length || Object.keys(prefMap).length || idsRaw.length;
+      if (!hasAdvanced) return null;
+
+      const required = {};
+      if (sizes.length === 1) required.size = sizes[0];
+      else if (sizes.length > 1) required.size = { anyOf: sizes };
+
+      for (const [k, vals] of Object.entries(reqExtra)) {
+        required[k] = vals.length === 1 ? vals[0] : { anyOf: vals };
+      }
+
+      const spec = {
+        brand,
+        model,
+        productType: productType || undefined,
+        required,
+        preferred: Object.keys(prefMap).length ? prefMap : undefined,
+        excluded: (excludedTypes.length || negKeywords.length)
+          ? { productTypes: excludedTypes, keywords: negKeywords }
+          : undefined,
+        identifiers: idsRaw.length ? { mpn: idsRaw, gtin: idsRaw.filter((x) => /^\\d{8,14}$/.test(x)) } : undefined,
+        destinationCountry: 'SE',
+      };
+      return spec;
+    }
+
+    function populateSpecForm(spec) {
+      const details = document.getElementById('spec-details');
+      document.getElementById('spec-type').value = spec?.productType || '';
+      document.getElementById('spec-excluded-types').value = (spec?.excluded?.productTypes || []).join(', ');
+      const reqLines = [];
+      for (const [k, v] of Object.entries(spec?.required || {})) {
+        if (k.toLowerCase() === 'size') continue;
+        const vals = typeof v === 'string' ? [v] : (v?.anyOf || []);
+        if (vals.length) reqLines.push(k + ' = ' + vals.join(' | '));
+      }
+      document.getElementById('spec-required').value = reqLines.join('\\n');
+
+      const prefLines = [];
+      for (const [k, vals] of Object.entries(spec?.preferred || {})) {
+        if (Array.isArray(vals) && vals.length) prefLines.push(k + ' = ' + vals.join(', '));
+      }
+      document.getElementById('spec-preferred').value = prefLines.join('\\n');
+
+      const ids = Array.from(new Set([...(spec?.identifiers?.mpn || []), ...(spec?.identifiers?.gtin || []), ...(spec?.identifiers?.sku || [])]));
+      document.getElementById('spec-identifiers').value = ids.join(', ');
+      details.open = Boolean(spec);
+    }
+
     async function loadDashboard() {
       try {
         const res = await fetch('/api/products');
@@ -606,41 +769,87 @@ export function renderDashboardHtml(title: string): string {
 
     function renderProducts(products) {
       if (products.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="muted">No products yet. Click "+ Add Product" to start tracking ski gear.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="muted">No products yet. Click "+ Add Product" to start tracking.</td></tr>';
         return;
       }
 
       tbody.innerHTML = products.map((p) => {
         const best = p.bestOffer;
-        let priceHtml = '<span class="muted">Pending check</span>';
+        const stale = p.bestStaleOffer;
+        const counts = p.counts || { verified: 0, stale: 0, unverified: 0, unavailable: 0, failed: 0 };
+
+        let priceHtml = '<span class="muted">No verified offer</span>';
         let storeHtml = '<span class="muted">—</span>';
 
         if (best) {
-          const total = Math.round(best.total_sek);
-          const isTargetHit = p.targetPriceSek && total <= p.targetPriceSek;
+          const eff = best.confirmed_total_sek ?? best.price_sek ?? best.total_sek;
+          const total = eff != null ? Math.round(eff) : null;
+          const isTargetHit = p.targetPriceSek && total != null && total <= p.targetPriceSek;
           const badgeClass = isTargetHit ? 'badge good' : 'badge';
           let delta = '';
-          if (p.previousBestSek) {
+          if (p.previousBestSek && total != null) {
             const diff = Math.round(total - p.previousBestSek);
             if (diff < 0) delta = ' <span class="badge good">↓' + Math.abs(diff) + '</span>';
             else if (diff > 0) delta = ' <span class="badge warn">↑' + diff + '</span>';
           }
-          priceHtml = '<span class="' + badgeClass + '">' + total + ' SEK</span>' + delta +
-            '<div class="muted">Size ' + esc(best.matched_size) + '</div>';
+          const shipNote = best.shipping_status === 'unknown'
+            ? '<div class="muted">Product price • shipping unknown</div>'
+            : (best.shipping_status === 'free'
+              ? '<div class="muted">Confirmed total (free shipping)</div>'
+              : (best.shipping_sek != null
+                ? '<div class="muted">Confirmed total (incl. ' + Math.round(best.shipping_sek) + ' SEK ship)</div>'
+                : ''));
+
+          const isPrisjaktOnly = best.source === 'prisjakt' && best.matched_size === 'Any';
+          const statusPill = isPrisjaktOnly
+            ? ' <span class="badge">Prisjakt</span>'
+            : ' <span class="badge good">Verified</span>';
+          const subtitle = isPrisjaktOnly
+            ? esc(best.product_title || best.variant_label || '')
+            : esc(best.variant_label || ('Size ' + best.matched_size));
+
+          priceHtml = '<span class="' + badgeClass + '">' + (total != null ? total + ' SEK' : '—') + '</span>' +
+            statusPill + delta +
+            '<div class="muted">' + subtitle + '</div>' +
+            shipNote;
           storeHtml = '<a href="' + esc(best.url) + '" target="_blank" rel="noopener noreferrer">' +
             esc(best.store_name) + ' (' + esc(best.store_country) + ')</a>';
+        } else if (stale) {
+          const eff = stale.confirmed_total_sek ?? stale.price_sek ?? stale.total_sek;
+          priceHtml = '<span class="badge warn">Stale</span> ' +
+            (eff != null ? '<strong>' + Math.round(eff) + ' SEK</strong>' : '') +
+            '<div class="muted">Last verified: ' + esc(stale.verified_at || stale.checked_at) + '</div>';
+          storeHtml = '<a href="' + esc(stale.url) + '" target="_blank" rel="noopener noreferrer">' +
+            esc(stale.store_name) + '</a> <div class="muted">' + esc(stale.stale_reason || 'Refresh failed') + '</div>';
+        }
+
+        const statusBadges = [];
+        if (counts.unverified > 0) statusBadges.push('<span class="badge">' + counts.unverified + ' unverified</span>');
+        if (counts.unavailable > 0) statusBadges.push('<span class="badge warn">' + counts.unavailable + ' unavailable</span>');
+        if (counts.failed > 0) statusBadges.push('<span class="badge danger">' + counts.failed + ' failed</span>');
+        if (statusBadges.length > 0) {
+          storeHtml += '<div class="badge-row">' + statusBadges.join('') + '</div>';
+        }
+
+        const specHints = [];
+        if (p.sizes && p.sizes.length) specHints.push('Size: ' + p.sizes.join(', '));
+        if (p.spec?.productType) specHints.push('Type: ' + p.spec.productType);
+        for (const [k, v] of Object.entries(p.spec?.required || {})) {
+          if (k.toLowerCase() === 'size') continue;
+          const vals = typeof v === 'string' ? [v] : (v?.anyOf || []);
+          if (vals.length) specHints.push(k + ': ' + vals.join(' | '));
         }
 
         const targetHtml = p.targetPriceSek ? Math.round(p.targetPriceSek) + ' SEK' : '<span class="muted">—</span>';
 
         return '<tr>' +
           '<th><div>' + esc(p.brand) + ' ' + esc(p.name) + '</div><div class="muted">' + esc(p.modelKeywords) + '</div></th>' +
-          '<td>' + esc(p.sizes.join(', ')) + '</td>' +
+          '<td>' + esc(specHints.join(' • ') || '—') + '</td>' +
           '<td>' + priceHtml + '</td>' +
           '<td>' + storeHtml + '</td>' +
           '<td>' + targetHtml + '</td>' +
           '<td><div class="row-actions">' +
-            '<button type="button" data-action="history" data-id="' + p.id + '">Offers</button>' +
+            '<button type="button" data-action="history" data-id="' + p.id + '">Details</button>' +
             '<button type="button" data-action="edit" data-id="' + p.id + '">Edit</button>' +
             '<button type="button" class="danger" data-action="delete" data-id="' + p.id + '">Delete</button>' +
           '</div></td>' +
@@ -654,9 +863,12 @@ export function renderDashboardHtml(title: string): string {
         return;
       }
       runsList.innerHTML = runs.map((r) => {
-        const badge = r.status === 'completed' ? 'good' : (r.status === 'failed' ? 'warn' : '');
+        const badge = r.status === 'completed'
+          ? 'good'
+          : (r.status === 'partial_failure' ? 'warn' : (r.status === 'failed' ? 'danger' : ''));
+        const label = r.status === 'partial_failure' ? 'partial failure' : r.status;
         return '<li><strong>#' + r.id + '</strong> (' + esc(r.trigger_source) + ') ' +
-          '<span class="badge ' + badge + '">' + esc(r.status) + '</span> ' +
+          '<span class="badge ' + badge + '">' + esc(label) + '</span> ' +
           '<span class="muted">' + esc(r.started_at) + '</span>' +
           (r.summary_text ? '<div class="muted" style="margin-top:0.25rem;">' + esc(r.summary_text) + '</div>' : '') +
           (r.error_message ? '<div style="color:var(--danger);margin-top:0.25rem;">' + esc(r.error_message) + '</div>' : '') +
@@ -668,6 +880,7 @@ export function renderDashboardHtml(title: string): string {
       document.getElementById('product-dialog-title').textContent = 'Add Product';
       productForm.reset();
       document.getElementById('prod-id').value = '';
+      populateSpecForm(null);
       productDialog.showModal();
     });
 
@@ -685,6 +898,7 @@ export function renderDashboardHtml(title: string): string {
         sizes: document.getElementById('prod-sizes').value,
         negativeKeywords: document.getElementById('prod-neg').value,
         targetPriceSek: document.getElementById('prod-target').value || null,
+        spec: buildSpecFromForm(),
       };
       const url = id ? '/api/products/' + id : '/api/products';
       const method = id ? 'PUT' : 'POST';
@@ -703,6 +917,13 @@ export function renderDashboardHtml(title: string): string {
       }
     });
 
+    function renderOfferGroup(title, badgeClass, badgeText, list, renderItem) {
+      if (!list.length) return '';
+      return '<h2 class="section-heading">' + esc(title) +
+        ' <span class="badge ' + badgeClass + '">' + esc(badgeText) + ' (' + list.length + ')</span></h2>' +
+        '<ul class="offer-list">' + list.map(renderItem).join('') + '</ul>';
+    }
+
     tbody.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
@@ -720,6 +941,7 @@ export function renderDashboardHtml(title: string): string {
         document.getElementById('prod-sizes').value = prod.sizes.join(', ');
         document.getElementById('prod-neg').value = prod.negativeKeywords || '';
         document.getElementById('prod-target').value = prod.targetPriceSek ?? '';
+        populateSpecForm(prod.spec || null);
         productDialog.showModal();
       } else if (action === 'delete') {
         pendingDeleteId = id;
@@ -732,20 +954,64 @@ export function renderDashboardHtml(title: string): string {
         historyDialog.showModal();
         const res = await fetch('/api/products/' + id + '/history');
         const data = await res.json();
-        const offersHtml = (data.offers || []).length
-          ? '<ul>' + data.offers.map((o) =>
-              '<li><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
-              esc(o.store_name) + ' (' + esc(o.store_country) + ')</a> — <strong>' +
-              Math.round(o.total_sek) + ' SEK</strong> (Size ' + esc(o.matched_size) + ')</li>'
-            ).join('') + '</ul>'
-          : '<p class="muted">No in-stock offers captured yet.</p>';
+
+        const evals = data.evaluations || [];
+        const verified = evals.filter((o) => o.verification_status === 'verified_available');
+        const stale = evals.filter((o) => o.verification_status === 'stale');
+        const unverified = evals.filter((o) => o.verification_status === 'unverified');
+        const unavailable = evals.filter((o) => o.verification_status === 'verified_unavailable');
+        const failed = evals.filter((o) => o.verification_status === 'verification_failed');
+
+        const parseReasons = (raw) => {
+          try { return JSON.parse(raw || '[]'); } catch { return []; }
+        };
+
+        let htmlSections = '';
+        htmlSections += renderOfferGroup('Verified Available Offers', 'good', 'Verified', verified, (o) =>
+          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer"><strong>' +
+          esc(o.store_name) + '</strong> (' + esc(o.store_country) + ')</a> — ' + formatPriceSummary(o) + '</div>' +
+          '<div class="muted">' + esc(o.variant_label || o.matched_size) +
+          (o.verified_at ? ' • Verified ' + esc(o.verified_at) : '') + '</div></li>'
+        );
+
+        htmlSections += renderOfferGroup('Previously Verified (Stale)', 'warn', 'Stale', stale, (o) =>
+          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
+          esc(o.store_name) + '</a> — ' + formatPriceSummary(o) + '</div>' +
+          '<div class="muted">Last verified: ' + esc(o.verified_at || 'unknown') +
+          (o.stale_reason ? ' • ' + esc(o.stale_reason) : '') + '</div></li>'
+        );
+
+        htmlSections += renderOfferGroup('Unverified Candidates', '', 'Unverified', unverified, (o) =>
+          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
+          esc(o.store_name) + '</a> — ' + esc(o.product_title) + '</div>' +
+          '<div class="muted">' + esc(parseReasons(o.reasons_json).join('; ') || 'Requires further verification') + '</div></li>'
+        );
+
+        htmlSections += renderOfferGroup('Unavailable Variants', 'warn', 'Out of stock', unavailable, (o) =>
+          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
+          esc(o.store_name) + '</a> — ' + esc(o.variant_label || o.matched_size) + '</div>' +
+          '<div class="muted">' + esc(parseReasons(o.reasons_json).join('; ')) + '</div></li>'
+        );
+
+        htmlSections += renderOfferGroup('Failed Verification Attempts', 'danger', 'Failed', failed, (o) =>
+          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
+          esc(o.store_name) + '</a></div>' +
+          '<div class="muted" style="color:var(--danger);">' + esc(o.error_message || 'Extraction failed') + '</div></li>'
+        );
+
+        if (!htmlSections) {
+          htmlSections = '<p class="muted">No verification results captured yet.</p>';
+        }
+
         const histHtml = (data.history || []).length
-          ? '<ul>' + data.history.map((h) =>
+          ? '<ul class="offer-list">' + data.history.map((h) =>
               '<li>' + esc(h.recorded_at) + ': <strong>' + Math.round(h.best_total_sek) +
-              ' SEK</strong> @ ' + esc(h.best_store) + ' (' + esc(h.matched_size) + ')</li>'
+              ' SEK</strong>' + (h.shipping_status === 'unknown' ? ' (+ship?)' : '') +
+              ' @ ' + esc(h.best_store) + ' (' + esc(h.variant_label || h.matched_size) + ')</li>'
             ).join('') + '</ul>'
-          : '<p class="muted">No history yet.</p>';
-        body.innerHTML = '<h3>Latest In-Stock Offers</h3>' + offersHtml + '<h3>Price History</h3>' + histHtml;
+          : '<p class="muted">No verified price history yet.</p>';
+
+        body.innerHTML = htmlSections + '<h2 class="section-heading">Verified Price History</h2>' + histHtml;
       }
     });
 

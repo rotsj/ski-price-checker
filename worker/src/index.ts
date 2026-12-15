@@ -5,10 +5,20 @@ import {
   verifySessionCookie,
 } from './auth';
 import { sendNtfyNotification } from './ntfy';
+import {
+  buildProductSummaryItem,
+  convertLegacyOfferToEvaluated,
+  effectivePriceSek,
+  mergeWithPreviousVerifiedOffers,
+  rowToEvaluatedOffer,
+} from './persistence';
 import type {
   Env,
-  OfferInput,
+  EvaluatedOfferInput,
+  OfferEvaluationRow,
+  PipelineRunStatus,
   ProductRow,
+  ProductSpecification,
   ProductSummaryItem,
   ScraperResultPayload,
 } from './types';
@@ -61,6 +71,28 @@ function parseSizes(raw: unknown): string[] {
   return [];
 }
 
+function parseSpecJson(raw: unknown): ProductSpecification | null {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as ProductSpecification;
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === 'object') {
+    return raw as ProductSpecification;
+  }
+  return null;
+}
+
+function normalizeRunStatus(raw: unknown): PipelineRunStatus {
+  if (raw === 'failed') return 'failed';
+  if (raw === 'partial_failure') return 'partial_failure';
+  return 'completed';
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -81,7 +113,7 @@ export default {
 
       if (method === 'GET' && path === '/api/scraper/watchlist') {
         const { results } = await env.DB.prepare(
-          'SELECT id, name, brand, model_keywords, sizes_json, negative_keywords, target_price_sek FROM products WHERE active = 1 ORDER BY id ASC'
+          'SELECT id, name, brand, model_keywords, sizes_json, negative_keywords, target_price_sek, spec_json FROM products WHERE active = 1 ORDER BY id ASC'
         ).all<ProductRow>();
 
         const products = results.map((row) => ({
@@ -92,6 +124,7 @@ export default {
           sizes: JSON.parse(row.sizes_json) as string[],
           negativeKeywords: row.negative_keywords,
           targetPriceSek: row.target_price_sek,
+          spec: parseSpecJson(row.spec_json),
         }));
 
         return json({ products });
@@ -100,12 +133,15 @@ export default {
       if (method === 'POST' && path === '/api/scraper/results') {
         const payload = (await request.json()) as ScraperResultPayload;
         const triggerSource = payload.triggerSource === 'manual' ? 'manual' : 'cron';
-        const status = payload.status === 'failed' ? 'failed' : 'completed';
+        const runOutcome = normalizeRunStatus(payload.status);
+        // Legacy `status` column stays within CHECK ('running', 'completed', 'failed')
+        const legacyStatus = runOutcome === 'failed' ? 'failed' : 'completed';
+        const nowIso = new Date().toISOString();
 
         let runId = payload.runId;
         if (!runId) {
           const insertRun = await env.DB.prepare(
-            `INSERT INTO scrape_runs (trigger_source, status, started_at) VALUES (?, 'running', datetime('now'))`
+            `INSERT INTO scrape_runs (trigger_source, status, run_outcome, started_at) VALUES (?, 'running', 'running', datetime('now'))`
           )
             .bind(triggerSource)
             .run();
@@ -116,93 +152,166 @@ export default {
           'SELECT id, name, brand, target_price_sek FROM products WHERE active = 1 ORDER BY id ASC'
         ).all<Pick<ProductRow, 'id' | 'name' | 'brand' | 'target_price_sek'>>();
 
-        const offersByProduct = new Map<number, OfferInput[]>();
-        for (const offer of payload.offers || []) {
-          const list = offersByProduct.get(offer.productId) || [];
+        const incomingAll: EvaluatedOfferInput[] = Array.isArray(payload.evaluatedOffers)
+          ? payload.evaluatedOffers
+          : (payload.offers || []).map((o) => convertLegacyOfferToEvaluated(o, nowIso));
+
+        const incomingByProduct = new Map<number, EvaluatedOfferInput[]>();
+        for (const offer of incomingAll) {
+          const list = incomingByProduct.get(offer.productId) || [];
           list.push(offer);
-          offersByProduct.set(offer.productId, list);
+          incomingByProduct.set(offer.productId, list);
         }
 
         const summaryItems: ProductSummaryItem[] = [];
+        const statements: D1PreparedStatement[] = [];
 
-        if (status === 'completed') {
-          const statements: D1PreparedStatement[] = [];
+        for (const prod of activeProductsRes.results) {
+          // Load previous verified/stale offers for staleness preservation
+          const prevRowsRes = await env.DB.prepare(
+            `SELECT *
+             FROM offer_evaluations
+             WHERE product_id = ?
+               AND run_id = (SELECT MAX(run_id) FROM offer_evaluations WHERE product_id = ?)
+               AND verification_status IN ('verified_available', 'stale')`
+          )
+            .bind(prod.id, prod.id)
+            .all<OfferEvaluationRow>();
 
-          for (const prod of activeProductsRes.results) {
-            const prodOffers = (offersByProduct.get(prod.id) || []).filter(
-              (o) => o.inStock && Number.isFinite(o.totalSek) && o.totalSek > 0
+          const previousVerified = prevRowsRes.results.map(rowToEvaluatedOffer);
+          const merged = mergeWithPreviousVerifiedOffers(
+            incomingByProduct.get(prod.id) || [],
+            previousVerified,
+            runOutcome,
+            nowIso
+          );
+
+          // Persist up to 30 evaluation records per product per run (verified first)
+          for (const o of merged.slice(0, 30)) {
+            statements.push(
+              env.DB.prepare(
+                `INSERT INTO offer_evaluations (
+                  run_id, product_id, offer_key, verification_status,
+                  store_name, store_country, source, product_title,
+                  variant_label, variant_sku, matched_attributes_json, matched_size,
+                  price_original, currency, price_sek,
+                  shipping_status, shipping_sek, confirmed_total_sek,
+                  delivery_eligible, availability, in_stock, preference_score,
+                  url, canonical_url, provenance_json, extraction_mechanisms_json,
+                  reasons_json, error_message, verified_at, stale_reason, checked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(
+                runId,
+                prod.id,
+                o.offerKey,
+                o.verificationStatus,
+                o.storeName,
+                o.storeCountry || 'SE',
+                o.source || 'direct_store',
+                o.productTitle,
+                o.variantLabel || '',
+                o.variantSku || null,
+                o.matchedAttributes ? JSON.stringify(o.matchedAttributes) : null,
+                o.matchedSize || '',
+                o.priceOriginal ?? null,
+                o.currency ?? null,
+                o.priceSek ?? null,
+                o.shippingStatus || 'unknown',
+                o.shippingSek ?? null,
+                o.confirmedTotalSek ?? null,
+                o.deliveryEligible || 'unknown',
+                o.availability || 'unknown',
+                o.verificationStatus === 'verified_available' ? 1 : 0,
+                o.preferenceScore || 0,
+                o.url,
+                o.canonicalUrl || o.url,
+                o.provenance ? JSON.stringify(o.provenance) : null,
+                o.extractionMechanisms ? JSON.stringify(o.extractionMechanisms) : null,
+                o.reasons ? JSON.stringify(o.reasons) : null,
+                o.errorMessage || null,
+                o.verifiedAt || null,
+                o.staleReason || null,
+                o.checkedAt || nowIso
+              )
             );
-            prodOffers.sort((a, b) => a.totalSek - b.totalSek);
-
-            for (const o of prodOffers.slice(0, 15)) {
-              statements.push(
-                env.DB.prepare(
-                  `INSERT INTO offers (run_id, product_id, store_name, store_country, source, product_title, matched_size, price_original, currency, shipping_sek, total_sek, in_stock, url)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-                ).bind(
-                  runId,
-                  prod.id,
-                  o.storeName,
-                  o.storeCountry || 'SE',
-                  o.source || 'direct_store',
-                  o.productTitle,
-                  o.matchedSize,
-                  o.priceOriginal,
-                  o.currency || 'SEK',
-                  o.shippingSek || 0,
-                  o.totalSek,
-                  o.url
-                )
-              );
-            }
-
-            // Look up previous best price before inserting the new one
-            const prevRow = await env.DB.prepare(
-              `SELECT best_total_sek FROM price_history WHERE product_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1`
-            )
-              .bind(prod.id)
-              .first<{ best_total_sek: number }>();
-
-            const best = prodOffers[0] || null;
-            if (best) {
-              statements.push(
-                env.DB.prepare(
-                  `INSERT INTO price_history (product_id, run_id, best_total_sek, best_store, best_url, matched_size)
-                   VALUES (?, ?, ?, ?, ?, ?)`
-                ).bind(prod.id, runId, best.totalSek, best.storeName, best.url, best.matchedSize)
-              );
-            }
-
-            summaryItems.push({
-              productName: prod.name,
-              brand: prod.brand,
-              bestTotalSek: best ? best.totalSek : null,
-              previousBestSek: prevRow ? prevRow.best_total_sek : null,
-              targetPriceSek: prod.target_price_sek,
-              bestStore: best ? best.storeName : null,
-              matchedSize: best ? best.matchedSize : null,
-              bestUrl: best ? best.url : null,
-            });
           }
 
-          if (statements.length > 0) {
-            await env.DB.batch(statements);
+          // Look up previous best price before inserting new verified price_history point
+          const prevHist = await env.DB.prepare(
+            `SELECT best_total_sek FROM price_history WHERE product_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1`
+          )
+            .bind(prod.id)
+            .first<{ best_total_sek: number }>();
+
+          const summary = buildProductSummaryItem(
+            prod,
+            merged,
+            prevHist ? prevHist.best_total_sek : null
+          );
+          summaryItems.push(summary);
+
+          // Record price_history ONLY for verified_available offers
+          const bestVerified = merged.find(
+            (o) =>
+              o.verificationStatus === 'verified_available' &&
+              o.deliveryEligible !== 'no' &&
+              effectivePriceSek(o) !== null
+          );
+          if (bestVerified) {
+            const bestEff = effectivePriceSek(bestVerified)!;
+            statements.push(
+              env.DB.prepare(
+                `INSERT INTO price_history (
+                  product_id, run_id, best_total_sek, best_price_sek,
+                  shipping_status, confirmed_total_sek, best_store, best_url,
+                  matched_size, variant_label
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(
+                prod.id,
+                runId,
+                bestEff,
+                bestVerified.priceSek ?? bestEff,
+                bestVerified.shippingStatus || 'unknown',
+                bestVerified.confirmedTotalSek ?? null,
+                bestVerified.storeName,
+                bestVerified.url,
+                bestVerified.matchedSize || bestVerified.variantLabel || '',
+                bestVerified.variantLabel || null
+              )
+            );
           }
         }
 
-        const summaryLines = summaryItems.map((item) =>
-          item.bestTotalSek !== null
-            ? `${item.brand} ${item.productName} (${item.matchedSize}): ${Math.round(item.bestTotalSek)} SEK @ ${item.bestStore}`
-            : `${item.brand} ${item.productName}: No match`
-        );
+        if (statements.length > 0) {
+          await env.DB.batch(statements);
+        }
+
+        const summaryLines = summaryItems.map((item) => {
+          if (item.bestTotalSek !== null) {
+            const shipSuffix = item.shippingStatus === 'unknown' ? ' (+ship?)' : '';
+            return `${item.brand} ${item.productName} (${item.variantLabel || item.matchedSize || 'verified'}): ${Math.round(item.bestTotalSek)} SEK${shipSuffix} @ ${item.bestStore}`;
+          }
+          if (item.staleCount > 0) {
+            return `${item.brand} ${item.productName}: Stale (${item.staleCount})`;
+          }
+          if (item.unverifiedCount > 0) {
+            return `${item.brand} ${item.productName}: Unverified (${item.unverifiedCount})`;
+          }
+          return `${item.brand} ${item.productName}: No verified offer`;
+        });
 
         await env.DB.prepare(
-          `UPDATE scrape_runs SET status = ?, finished_at = datetime('now'), summary_text = ?, error_message = ? WHERE id = ?`
+          `UPDATE scrape_runs
+           SET status = ?, run_outcome = ?, finished_at = datetime('now'),
+               summary_text = ?, error_message = ?, diagnostics_json = ?
+           WHERE id = ?`
         )
           .bind(
-            status,
+            legacyStatus,
+            runOutcome,
             summaryLines.join(' | '),
             payload.errorMessage || null,
+            payload.diagnostics ? JSON.stringify(payload.diagnostics) : null,
             runId
           )
           .run();
@@ -211,11 +320,11 @@ export default {
           env,
           summaryItems,
           triggerSource,
-          status,
+          runOutcome,
           payload.errorMessage
         );
 
-        return json({ ok: true, runId, recordedProducts: summaryItems.length, ntfy });
+        return json({ ok: true, runId, status: runOutcome, recordedProducts: summaryItems.length, ntfy });
       }
 
       return json({ error: 'Not found' }, 404);
@@ -259,7 +368,19 @@ export default {
           `SELECT * FROM products ORDER BY active DESC, id DESC`
         ).all<ProductRow>();
 
-        const latestOffersRes = await env.DB.prepare(
+        const latestEvalRes = await env.DB.prepare(
+          `SELECT oe.*
+           FROM offer_evaluations oe
+           INNER JOIN (
+             SELECT product_id, MAX(run_id) AS max_run_id
+             FROM offer_evaluations
+             GROUP BY product_id
+           ) latest ON oe.product_id = latest.product_id AND oe.run_id = latest.max_run_id
+           ORDER BY oe.id ASC`
+        ).all<OfferEvaluationRow>();
+
+        // Legacy fallback for products that only have pre-redesign rows in `offers`
+        const legacyOffersRes = await env.DB.prepare(
           `SELECT o.*
            FROM offers o
            INNER JOIN (
@@ -268,7 +389,7 @@ export default {
              GROUP BY product_id
            ) latest ON o.product_id = latest.product_id AND o.run_id = latest.max_run_id
            ORDER BY o.total_sek ASC`
-        ).all();
+        ).all<Record<string, unknown>>();
 
         const historyRes = await env.DB.prepare(
           `SELECT product_id, best_total_sek, recorded_at
@@ -278,17 +399,26 @@ export default {
         ).all<{ product_id: number; best_total_sek: number; recorded_at: string }>();
 
         const runsRes = await env.DB.prepare(
-          `SELECT id, trigger_source, status, started_at, finished_at, summary_text, error_message
+          `SELECT id, trigger_source, COALESCE(run_outcome, status) AS status,
+                  started_at, finished_at, summary_text, error_message
            FROM scrape_runs
            ORDER BY id DESC
            LIMIT 10`
         ).all();
 
-        const offersByProduct = new Map<number, unknown[]>();
-        for (const offer of latestOffersRes.results as Array<{ product_id: number }>) {
-          const arr = offersByProduct.get(offer.product_id) || [];
+        const evalsByProduct = new Map<number, OfferEvaluationRow[]>();
+        for (const ev of latestEvalRes.results) {
+          const arr = evalsByProduct.get(ev.product_id) || [];
+          arr.push(ev);
+          evalsByProduct.set(ev.product_id, arr);
+        }
+
+        const legacyByProduct = new Map<number, Record<string, unknown>[]>();
+        for (const offer of legacyOffersRes.results) {
+          const pid = Number(offer.product_id);
+          const arr = legacyByProduct.get(pid) || [];
           arr.push(offer);
-          offersByProduct.set(offer.product_id, arr);
+          legacyByProduct.set(pid, arr);
         }
 
         const historyByProduct = new Map<number, Array<{ best_total_sek: number; recorded_at: string }>>();
@@ -299,8 +429,56 @@ export default {
         }
 
         const items = productsRes.results.map((p) => {
-          const offers = offersByProduct.get(p.id) || [];
+          const evalRows = evalsByProduct.get(p.id) || [];
           const hist = historyByProduct.get(p.id) || [];
+
+          if (evalRows.length > 0) {
+            const verified = evalRows.filter((e) => e.verification_status === 'verified_available');
+            const stale = evalRows.filter((e) => e.verification_status === 'stale');
+            const unverified = evalRows.filter((e) => e.verification_status === 'unverified');
+            const unavailable = evalRows.filter((e) => e.verification_status === 'verified_unavailable');
+            const failed = evalRows.filter((e) => e.verification_status === 'verification_failed');
+
+            const best = verified[0] || null;
+            const bestStale = stale[0] || null;
+
+            return {
+              id: p.id,
+              name: p.name,
+              brand: p.brand,
+              modelKeywords: p.model_keywords,
+              sizes: JSON.parse(p.sizes_json) as string[],
+              negativeKeywords: p.negative_keywords,
+              targetPriceSek: p.target_price_sek,
+              spec: parseSpecJson(p.spec_json),
+              active: Boolean(p.active),
+              bestOffer: best
+                ? {
+                    ...best,
+                    total_sek: best.confirmed_total_sek ?? best.price_sek,
+                  }
+                : null,
+              bestStaleOffer: bestStale
+                ? {
+                    ...bestStale,
+                    total_sek: bestStale.confirmed_total_sek ?? bestStale.price_sek,
+                  }
+                : null,
+              counts: {
+                verified: verified.length,
+                stale: stale.length,
+                unverified: unverified.length,
+                unavailable: unavailable.length,
+                failed: failed.length,
+              },
+              offers: evalRows.slice(0, 10),
+              previousBestSek: hist[1]?.best_total_sek ?? null,
+              updatedAt: p.updated_at,
+            };
+          }
+
+          // Fallback for pre-migration products
+          const legacyOffers = legacyByProduct.get(p.id) || [];
           return {
             id: p.id,
             name: p.name,
@@ -309,9 +487,18 @@ export default {
             sizes: JSON.parse(p.sizes_json) as string[],
             negativeKeywords: p.negative_keywords,
             targetPriceSek: p.target_price_sek,
+            spec: parseSpecJson(p.spec_json),
             active: Boolean(p.active),
-            bestOffer: offers[0] || null,
-            offers: offers.slice(0, 5),
+            bestOffer: legacyOffers[0] || null,
+            bestStaleOffer: null,
+            counts: {
+              verified: legacyOffers.length,
+              stale: 0,
+              unverified: 0,
+              unavailable: 0,
+              failed: 0,
+            },
+            offers: legacyOffers.slice(0, 5),
             previousBestSek: hist[1]?.best_total_sek ?? null,
             updatedAt: p.updated_at,
           };
@@ -327,6 +514,7 @@ export default {
         const modelKeywords = String(body.modelKeywords || '').trim();
         const sizes = parseSizes(body.sizes);
         const negativeKeywords = String(body.negativeKeywords || '').trim();
+        const spec = parseSpecJson(body.spec);
         const targetPriceSek =
           body.targetPriceSek !== null &&
           body.targetPriceSek !== undefined &&
@@ -334,16 +522,16 @@ export default {
             ? Number(body.targetPriceSek)
             : null;
 
-        if (!name || !brand || !modelKeywords || sizes.length === 0) {
+        if (!name || !brand || !modelKeywords || (sizes.length === 0 && !spec)) {
           return json(
-            { error: 'Name, brand, model keywords, and at least one size are required.' },
+            { error: 'Name, brand, model keywords, and at least one size (or structured spec) are required.' },
             400
           );
         }
 
         const res = await env.DB.prepare(
-          `INSERT INTO products (name, brand, model_keywords, sizes_json, negative_keywords, target_price_sek)
-           VALUES (?, ?, ?, ?, ?, ?)`
+          `INSERT INTO products (name, brand, model_keywords, sizes_json, negative_keywords, target_price_sek, spec_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             name,
@@ -351,7 +539,8 @@ export default {
             modelKeywords,
             JSON.stringify(sizes),
             negativeKeywords,
-            targetPriceSek && Number.isFinite(targetPriceSek) ? targetPriceSek : null
+            targetPriceSek && Number.isFinite(targetPriceSek) ? targetPriceSek : null,
+            spec ? JSON.stringify(spec) : null
           )
           .run();
 
@@ -369,6 +558,7 @@ export default {
           const modelKeywords = String(body.modelKeywords || '').trim();
           const sizes = parseSizes(body.sizes);
           const negativeKeywords = String(body.negativeKeywords || '').trim();
+          const spec = parseSpecJson(body.spec);
           const active = body.active === false ? 0 : 1;
           const targetPriceSek =
             body.targetPriceSek !== null &&
@@ -377,16 +567,16 @@ export default {
               ? Number(body.targetPriceSek)
               : null;
 
-          if (!name || !brand || !modelKeywords || sizes.length === 0) {
+          if (!name || !brand || !modelKeywords || (sizes.length === 0 && !spec)) {
             return json(
-              { error: 'Name, brand, model keywords, and at least one size are required.' },
+              { error: 'Name, brand, model keywords, and at least one size (or structured spec) are required.' },
               400
             );
           }
 
           await env.DB.prepare(
             `UPDATE products
-             SET name = ?, brand = ?, model_keywords = ?, sizes_json = ?, negative_keywords = ?, target_price_sek = ?, active = ?, updated_at = datetime('now')
+             SET name = ?, brand = ?, model_keywords = ?, sizes_json = ?, negative_keywords = ?, target_price_sek = ?, spec_json = ?, active = ?, updated_at = datetime('now')
              WHERE id = ?`
           )
             .bind(
@@ -396,6 +586,7 @@ export default {
               JSON.stringify(sizes),
               negativeKeywords,
               targetPriceSek && Number.isFinite(targetPriceSek) ? targetPriceSek : null,
+              spec ? JSON.stringify(spec) : null,
               active,
               id
             )
@@ -414,7 +605,8 @@ export default {
       if (method === 'GET' && historyMatch) {
         const id = Number(historyMatch[1]);
         const history = await env.DB.prepare(
-          `SELECT best_total_sek, best_store, best_url, matched_size, recorded_at
+          `SELECT best_total_sek, best_price_sek, shipping_status, confirmed_total_sek,
+                  best_store, best_url, matched_size, variant_label, recorded_at
            FROM price_history
            WHERE product_id = ?
            ORDER BY recorded_at DESC, id DESC
@@ -423,16 +615,33 @@ export default {
           .bind(id)
           .all();
 
-        const offers = await env.DB.prepare(
-          `SELECT store_name, store_country, source, product_title, matched_size, price_original, currency, shipping_sek, total_sek, url, checked_at
-           FROM offers
-           WHERE product_id = ? AND run_id = (SELECT MAX(run_id) FROM offers WHERE product_id = ?)
-           ORDER BY total_sek ASC`
+        const evaluations = await env.DB.prepare(
+          `SELECT *
+           FROM offer_evaluations
+           WHERE product_id = ? AND run_id = (SELECT MAX(run_id) FROM offer_evaluations WHERE product_id = ?)
+           ORDER BY id ASC`
         )
           .bind(id, id)
-          .all();
+          .all<OfferEvaluationRow>();
 
-        return json({ history: history.results, offers: offers.results });
+        let offers: unknown[] = evaluations.results;
+        if (offers.length === 0) {
+          const legacy = await env.DB.prepare(
+            `SELECT store_name, store_country, source, product_title, matched_size, price_original, currency, shipping_sek, total_sek, url, checked_at
+             FROM offers
+             WHERE product_id = ? AND run_id = (SELECT MAX(run_id) FROM offers WHERE product_id = ?)
+             ORDER BY total_sek ASC`
+          )
+            .bind(id, id)
+            .all();
+          offers = legacy.results;
+        }
+
+        return json({
+          history: history.results,
+          evaluations: evaluations.results,
+          offers,
+        });
       }
 
       if (method === 'POST' && path === '/api/test-notify') {
@@ -442,12 +651,19 @@ export default {
             {
               productName: 'Test Notification',
               brand: 'Ski Tracker',
+              bestPriceSek: 999,
               bestTotalSek: 999,
+              shippingStatus: 'free',
               previousBestSek: null,
               targetPriceSek: null,
               bestStore: 'ntfy.sh',
               matchedSize: 'L',
+              variantLabel: 'size: L',
               bestUrl: url.origin,
+              unverifiedCount: 0,
+              staleCount: 0,
+              failedCount: 0,
+              unavailableCount: 0,
             },
           ],
           'manual',
@@ -468,7 +684,7 @@ export default {
         }
 
         const insertRun = await env.DB.prepare(
-          `INSERT INTO scrape_runs (trigger_source, status, started_at) VALUES ('manual', 'running', datetime('now'))`
+          `INSERT INTO scrape_runs (trigger_source, status, run_outcome, started_at) VALUES ('manual', 'running', 'running', datetime('now'))`
         ).run();
         const runId = Number(insertRun.meta.last_row_id);
 
@@ -493,7 +709,7 @@ export default {
         if (!ghRes.ok) {
           const errText = await ghRes.text();
           await env.DB.prepare(
-            `UPDATE scrape_runs SET status = 'failed', finished_at = datetime('now'), error_message = ? WHERE id = ?`
+            `UPDATE scrape_runs SET status = 'failed', run_outcome = 'failed', finished_at = datetime('now'), error_message = ? WHERE id = ?`
           )
             .bind(`GitHub dispatch failed (${ghRes.status}): ${errText}`, runId)
             .run();

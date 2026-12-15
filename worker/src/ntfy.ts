@@ -1,4 +1,4 @@
-import type { Env, ProductSummaryItem } from './types';
+import type { Env, PipelineRunStatus, ProductSummaryItem } from './types';
 
 export interface NtfyResult {
   sent: boolean;
@@ -9,13 +9,16 @@ export interface NtfyResult {
 export function formatNtfySummary(
   items: ProductSummaryItem[],
   triggerSource: 'cron' | 'manual',
-  status: 'completed' | 'failed',
+  status: PipelineRunStatus,
   errorMessage?: string
 ): { title: string; body: string; priority: string; tags: string } {
   if (status === 'failed') {
+    const staleNote = items.some((i) => i.staleCount > 0)
+      ? '\nPreviously verified offers were preserved as stale.'
+      : '';
     return {
       title: 'Ski Price Check Failed',
-      body: `Trigger: ${triggerSource}\nError: ${errorMessage || 'Unknown scraper error'}`,
+      body: `Trigger: ${triggerSource}\nError: ${errorMessage || 'All discovery sources failed'}${staleNote}`,
       priority: 'high',
       tags: 'warning,ski',
     };
@@ -24,13 +27,27 @@ export function formatNtfySummary(
   let hasHitTargetOrDrop = false;
   const lines: string[] = [];
 
+  if (status === 'partial_failure' && errorMessage) {
+    lines.push(`Warning (partial failure): ${errorMessage}`);
+  }
+
   for (const item of items) {
     if (item.bestTotalSek === null) {
-      lines.push(`- ${item.brand} ${item.productName}: No in-stock match found`);
+      const notes: string[] = [];
+      if (item.staleCount > 0) notes.push(`${item.staleCount} stale`);
+      if (item.unverifiedCount > 0) notes.push(`${item.unverifiedCount} unverified`);
+      if (item.unavailableCount > 0) notes.push(`${item.unavailableCount} unavailable`);
+      if (item.failedCount > 0) notes.push(`${item.failedCount} failed`);
+      const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+      lines.push(`- ${item.brand} ${item.productName}: No verified in-stock offer${suffix}`);
       continue;
     }
 
-    const priceStr = `${Math.round(item.bestTotalSek)} SEK`;
+    const priceLabel =
+      item.shippingStatus === 'unknown'
+        ? `${Math.round(item.bestTotalSek)} SEK + shipping unknown`
+        : `${Math.round(item.bestTotalSek)} SEK`;
+
     let deltaStr = '';
     if (item.previousBestSek !== null) {
       const diff = Math.round(item.bestTotalSek - item.previousBestSek);
@@ -48,20 +65,26 @@ export function formatNtfySummary(
       hasHitTargetOrDrop = true;
     }
 
+    const variantStr = item.variantLabel || item.matchedSize || 'verified';
     lines.push(
-      `- ${item.brand} ${item.productName} (${item.matchedSize}): ${priceStr}${deltaStr}${targetStr} @ ${item.bestStore}`
+      `- ${item.brand} ${item.productName} (${variantStr}): ${priceLabel}${deltaStr}${targetStr} @ ${item.bestStore}`
     );
   }
 
-  const header =
+  const baseHeader =
     triggerSource === 'manual' ? 'Manual Ski Price Check' : '4h Ski Price Summary';
+  const header =
+    status === 'partial_failure' ? `${baseHeader} (Partial)` : baseHeader;
 
-  // Keep HTTP Title header strictly ASCII/ISO-8859-1 safe for Workers fetch()
   return {
     title: hasHitTargetOrDrop ? `${header} - Deal Alert!` : header,
     body: lines.length > 0 ? lines.join('\n') : 'No active products in watchlist.',
-    priority: hasHitTargetOrDrop ? 'high' : 'default',
-    tags: hasHitTargetOrDrop ? 'ski,moneybag' : 'ski',
+    priority: hasHitTargetOrDrop ? 'high' : status === 'partial_failure' ? 'default' : 'default',
+    tags: hasHitTargetOrDrop
+      ? 'ski,moneybag'
+      : status === 'partial_failure'
+        ? 'warning,ski'
+        : 'ski',
   };
 }
 
@@ -79,7 +102,7 @@ export async function sendNtfyNotification(
   env: Env,
   items: ProductSummaryItem[],
   triggerSource: 'cron' | 'manual',
-  status: 'completed' | 'failed',
+  status: PipelineRunStatus,
   errorMessage?: string
 ): Promise<NtfyResult> {
   if (!env.NTFY_TOPIC || !env.NTFY_TOPIC.trim()) {
@@ -91,7 +114,6 @@ export async function sendNtfyNotification(
   const msg = formatNtfySummary(items, triggerSource, status, errorMessage);
 
   const firstWithUrl = items.find((i) => i.bestUrl);
-  // Strip any non-ASCII chars from Title header so Workers fetch() never throws ByteString error
   const safeTitle = msg.title.replace(/[^\x20-\x7E]/g, '-');
   const headers: Record<string, string> = {
     Title: safeTitle,
@@ -107,6 +129,7 @@ export async function sendNtfyNotification(
       method: 'POST',
       headers,
       body: msg.body,
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!res.ok) {

@@ -1,10 +1,9 @@
 import { chromium } from 'playwright';
 import { fetchExchangeRates } from './currency.js';
-import { googleShoppingAdapter } from './stores/google-shopping.js';
-import { nordicStoreAdapters } from './stores/nordic-stores.js';
-import { prisjaktAdapter } from './stores/prisjakt.js';
-import type { StoreAdapter } from './stores/base.js';
-import type { ScrapedOffer, WatchlistProduct } from './types.js';
+import type { EvaluatedOffer, PipelineRunStatus, ProductRunDiagnostics } from './domain/models.js';
+import type { WatchlistProduct } from './domain/spec.js';
+import { PipelineLogger } from './pipeline/logger.js';
+import { runPrisjaktOnlyPipeline } from './pipeline/prisjakt-only.js';
 
 const WORKER_URL = (process.env.WORKER_URL || '').replace(/\/+$/, '');
 const SCRAPER_API_SECRET = process.env.SCRAPER_API_SECRET || '';
@@ -12,31 +11,13 @@ const RUN_ID = process.env.RUN_ID ? Number(process.env.RUN_ID) : undefined;
 const TRIGGER_SOURCE: 'cron' | 'manual' =
   process.env.TRIGGER_SOURCE === 'manual' ? 'manual' : 'cron';
 
-async function runWithConcurrency<T>(
-  tasks: Array<() => Promise<T>>,
-  limit: number
-): Promise<T[]> {
-  const results: T[] = [];
-  let index = 0;
-
-  async function worker(): Promise<void> {
-    while (index < tasks.length) {
-      const current = index++;
-      results[current] = await tasks[current]();
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(limit, tasks.length) }, () => worker());
-  await Promise.all(workers);
-  return results;
-}
-
 async function postResults(payload: {
   runId?: number;
   triggerSource: 'cron' | 'manual';
-  status: 'completed' | 'failed';
+  status: PipelineRunStatus;
   errorMessage?: string;
-  offers: ScrapedOffer[];
+  evaluatedOffers: EvaluatedOffer[];
+  diagnostics: ProductRunDiagnostics[];
 }): Promise<void> {
   const res = await fetch(`${WORKER_URL}/api/scraper/results`, {
     method: 'POST',
@@ -60,6 +41,7 @@ async function main(): Promise<void> {
     throw new Error('Missing WORKER_URL or SCRAPER_API_SECRET environment variables.');
   }
 
+  const logger = new PipelineLogger();
   const watchlistRes = await fetch(`${WORKER_URL}/api/scraper/watchlist`, {
     headers: {
       Authorization: `Bearer ${SCRAPER_API_SECRET}`,
@@ -71,29 +53,25 @@ async function main(): Promise<void> {
   }
 
   const { products } = (await watchlistRes.json()) as { products: WatchlistProduct[] };
-  console.log(`Loaded ${products.length} active products.`);
+  logger.info('watchlist_loaded', { count: products.length });
 
   if (products.length === 0) {
     await postResults({
       runId: RUN_ID,
       triggerSource: TRIGGER_SOURCE,
       status: 'completed',
-      offers: [],
+      evaluatedOffers: [],
+      diagnostics: [],
     });
     return;
   }
 
   const rates = await fetchExchangeRates();
-  console.log('Exchange rates to SEK:', rates);
-
-  const adapters: StoreAdapter[] = [
-    prisjaktAdapter,
-    googleShoppingAdapter,
-    ...nordicStoreAdapters,
-  ];
+  logger.info('exchange_rates_loaded', { rates });
 
   const browser = await chromium.launch({
     headless: true,
+    executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,
     args: ['--disable-blink-features=AutomationControlled'],
   });
   const context = await browser.newContext({
@@ -103,33 +81,33 @@ async function main(): Promise<void> {
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
 
-  const allOffers: ScrapedOffer[] = [];
-
   try {
-    for (const product of products) {
-      console.log(`Checking: ${product.brand} ${product.name} (sizes: ${product.sizes.join(', ')})`);
-      const tasks = adapters.map((adapter) => async () => {
-        try {
-          return await adapter.search(context, product, rates);
-        } catch (err) {
-          console.warn(`Adapter ${adapter.name} failed:`, err);
-          return [] as ScrapedOffer[];
-        }
-      });
-
-      const perAdapterOffers = await runWithConcurrency(tasks, 4);
-      for (const list of perAdapterOffers) {
-        allOffers.push(...list);
-      }
-    }
+    const result = await runPrisjaktOnlyPipeline(context, products, rates, {
+      budget: {
+        maxQueriesPerSource: 1,
+        maxScrollSteps: 2,
+        maxListingsPerQuery: 3,
+        maxOffersPerListing: 15,
+        maxCandidatesPerSource: 25,
+        rateLimitMs: 1800,
+      },
+      interProductDelayMs: 3000,
+      logger,
+    });
 
     await postResults({
       runId: RUN_ID,
       triggerSource: TRIGGER_SOURCE,
-      status: 'completed',
-      offers: allOffers,
+      status: result.status,
+      errorMessage: result.errorMessage,
+      evaluatedOffers: result.offers,
+      diagnostics: result.diagnostics,
     });
-    console.log(`Posted ${allOffers.length} verified in-stock offers.`);
+
+    logger.info('results_posted', {
+      status: result.status,
+      totalEvaluated: result.offers.length,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await postResults({
@@ -137,7 +115,8 @@ async function main(): Promise<void> {
       triggerSource: TRIGGER_SOURCE,
       status: 'failed',
       errorMessage: message,
-      offers: [],
+      evaluatedOffers: [],
+      diagnostics: [],
     });
     throw err;
   } finally {

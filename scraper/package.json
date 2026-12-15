@@ -1,12 +1,13 @@
 {
   "name": "ski-price-tracker-scraper",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "scrape": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/__tests__/*.test.ts"
+    "test": "tsx --test src/__tests__/matcher.test.ts src/__tests__/extraction.test.ts src/__tests__/prisjakt-discovery.test.ts src/__tests__/pipeline.test.ts",
+    "test:live": "RUN_LIVE_TESTS=1 tsx --test src/__tests__/live-integration.test.ts"
   },
   "dependencies": {
     "playwright": "^1.50.0"

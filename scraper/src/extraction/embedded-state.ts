@@ -1,3 +1,4 @@
+import { parseCurrency } from '../currency.js';
 import type {
   AvailabilityState,
   CurrencyCode,
@@ -21,9 +22,9 @@ function normalizePriceNumber(raw: unknown, isCentsHint = false): number | null 
       ? raw
       : Number(String(raw).replace(/\s+/g, '').replace(',', '.'));
   if (!Number.isFinite(num) || num <= 0) return null;
-  if (isCentsHint && Number.isInteger(num) && num >= 10000) {
+  if (isCentsHint && Number.isInteger(num)) {
     // Shopify JSON API represents prices in minor units (e.g. 159900 -> 1599.00 SEK)
-    return Math.round((num / 100) * 100) / 100;
+    return num / 100;
   }
   return num;
 }
@@ -46,7 +47,7 @@ function parseBoolAvailability(val: unknown): AvailabilityState {
  */
 export function extractFromShopifyProductJson(
   productObj: Record<string, unknown>,
-  defaultCurrency: CurrencyCode = 'SEK',
+  defaultCurrency: CurrencyCode | null = 'SEK',
   baseUrl?: string
 ): EmbeddedStateExtractionOutput | null {
   const rawVariants = productObj.variants;
@@ -104,7 +105,7 @@ export function extractFromShopifyProductJson(
       url: variantUrl,
       attributes: attrs,
       priceOriginal: price,
-      currency: price !== null ? defaultCurrency : null,
+      currency: price !== null ? parseCurrency(v.currency ?? productObj.currency, defaultCurrency) : null,
       availability,
       availabilityEvidence:
         v.available !== undefined ? `shopify.available=${String(v.available)}` : undefined,
@@ -127,7 +128,7 @@ export function extractFromShopifyProductJson(
  */
 function extractFromGenericStateObject(
   root: unknown,
-  defaultCurrency: CurrencyCode,
+  defaultCurrency: CurrencyCode | null,
   platform: 'next_data' | 'generic_json'
 ): EmbeddedStateExtractionOutput | null {
   const queue: unknown[] = [root];
@@ -197,18 +198,12 @@ function extractFromGenericStateObject(
                 : rawPrice,
               false
             );
-            const rawCurr = String(
-              v.currency ||
-                (typeof rawPrice === 'object' && rawPrice !== null
-                  ? (rawPrice as Record<string, unknown>).currency
-                  : '') ||
-                obj.currency ||
-                defaultCurrency
-            ).toUpperCase();
-            const currency: CurrencyCode =
-              rawCurr === 'SEK' || rawCurr === 'NOK' || rawCurr === 'DKK' || rawCurr === 'EUR'
-                ? rawCurr
-                : defaultCurrency;
+            const rawCurr = v.currency ||
+              (typeof rawPrice === 'object' && rawPrice !== null
+                ? (rawPrice as Record<string, unknown>).currency
+                : '') ||
+              obj.currency;
+            const currency = parseCurrency(rawCurr, defaultCurrency);
 
             const availability = parseBoolAvailability(
               v.inStock ?? v.available ?? v.isAvailable ?? v.stockStatus ?? v.stock ?? v.quantity
@@ -282,7 +277,7 @@ function extractFromGenericStateObject(
  */
 export function extractFromEmbeddedHtmlState(
   html: string,
-  defaultCurrency: CurrencyCode = 'SEK',
+  defaultCurrency: CurrencyCode | null = 'SEK',
   baseUrl?: string
 ): EmbeddedStateExtractionOutput {
   // 1. Shopify embedded product JSON

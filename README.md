@@ -1,118 +1,77 @@
-# Ski Price Checker (Nordic Discovery & Verification Edition)
+# Ski Price Checker
 
-A zero-cost personal web service that discovers and **verifies** the lowest available price for exact product variants across **Prisjakt.nu**, **Google Shopping SE**, and **Nordic outdoor/ski retailers**, normalizes prices to **SEK**, and sends verified deal alerts via **ntfy.sh**.
+A personal price tracker for delivery to Sweden. Cloudflare hosts the watchlist and dashboard. GitHub Actions checks prices with Playwright, every four hours and on demand. Prices are compared in SEK.
 
-## Architecture
+## What runs where
 
-The scraper separates **high-recall discovery** from **strict retailer-level variant verification**:
+* **Cloudflare Worker and D1** serve the passphrase-protected dashboard, manage products and variant requirements, and dispatch **Check Now** to `price-check.yml`. The Worker stores run diagnostics and offer evaluations, records the best verified price per product and sends summaries through ntfy.
+* **GitHub Actions** reads `/api/scraper/watchlist`, searches for products, verifies retailer pages and posts to `/api/scraper/results`. These requests use the shared bearer token. No Cloudflare deployment credentials are used by the scraper.
+* **Deployment** runs separately in [deploy.yml](.github/workflows/deploy.yml). PRs run validation only. A push to `main` or a manual dispatch from `main` can apply pending D1 migrations and publish the Worker after validation. Deployments run one at a time and check the current branch tip before publishing.
 
-```text
-Watchlist Specification (brand, model, productType, required/anyOf, preferred, excluded, identifiers)
-        │
-        ▼
-Broad Product Discovery (Prisjakt.nu, Google Shopping SE, 13 Nordic stores)
-        │
-        ▼
-Candidate Resolution & Provenance-Preserving Deduplication
-        │
-        ▼
-Multi-Mechanism Retailer Extraction (Storefront API → Embedded State → JSON-LD → HTML → Playwright)
-        │
-        ▼
-Strict Category-Agnostic Product & Variant Matching
-        │
-        ▼
-Price & Availability Verification (verified_available | verified_unavailable | unverified | verification_failed | stale)
-        │
-        ▼
-Ranking, D1 Persistence, Dashboard & Verified-Only ntfy.sh Notifications
+## How discovery survives an access block
+
+A browser session and a GitHub runner can receive different responses for the same URL. A 403 alone doesn't identify the cause. The checker treats 401, 403, 429 and recognized challenge pages, including HTTP 200 challenges, as restrictions. A blocked discovery source is skipped for the rest of the run. The next run tries it again. Other sources and known direct product pages continue independently.
+
+1. **Recent offers.** The Worker returns up to five distinct retailer links per product verified available or unavailable within the past 30 days. The scraper checks them again, including for restocks. Stored prices and stock do not count as fresh evidence.
+2. **Direct searches.** Each four-hour slot searches four Swedish storefronts, one Norwegian shop and one other European shop from the [store catalogue](scraper/src/discovery/nordic-stores.ts). Three consecutive slots cover all 16 configurations. The rotation keeps browser work bounded. Search paths and page layouts can change.
+3. **Prisjakt.** The scraper reads search cards and listings. It uses merchant names to search up to two additional configured stores directly. It never requests opaque `/go-to-shop/` affiliate links. Prices without retailer confirmation appear under **Unverified Candidates** with links to the Prisjakt listing or search. If a listing is blocked, earlier results are retained. Earlier Prisjakt-only rows are excluded from verified comparisons without deleting history.
+4. **Optional Google search.** Set the GitHub Actions secret `SERPER_API_KEY` to enable [Serper](https://serper.dev/) organic results. The scraper sends at most one product search per active item per run, alternating Swedish buying queries and English European queries localized to Sweden. Queries include the product name or model. The provider may charge for usage. Six scheduled runs per day means up to 180 searches per product per 30 days, plus manual runs. No key means this source is omitted. No Google HTML scraping or search result price is used for verification.
+
+After deduplicating URLs and retaining variant parameters, the checker prioritizes recent links and interleaves new sources. It checks up to 14 candidate pages per product with at most one relevant sibling page each. It stops starting new work after 17 minutes to leave time for posting results within the 25-minute job. A failed or partial run preserves unrefreshed verified offers as stale. Check the Actions logs for source errors, candidate counts and retailer outcomes. Complete discovery failure without a successful refresh is also reported as a failed Actions job.
+
+## What qualifies for an alert
+
+A retailer page must match the product and required variant attributes, show a supported price and confirm availability. The checker uses storefront JSON, embedded state, JSON-LD, HTML and interactive controls. Independent JSON-LD products such as recommendations cannot supply a cheaper variant price.
+
+* Foreign storefronts need explicit evidence of delivery to Sweden, such as a matching shipping destination in structured data or a clear delivery statement. Generic free shipping is insufficient. A Swedish storefront priced in SEK can qualify with unconfirmed delivery. Explicit exclusions disqualify an offer.
+* Confirmed shipping is added to the item price. Unknown shipping stays unknown and the displayed item price is used for comparisons and target alerts. Checkout-only fees, duties and postcode restrictions may change the final cost. NOK, DKK and EUR conversions use Frankfurter rates with static fallback rates if unavailable.
+* Only `verified_available` offers enter deal alerts and new price history. The dashboard also distinguishes `verified_unavailable`, `unverified`, `verification_failed` and `stale`. The search cannot guarantee complete coverage or access to any specific site.
+
+## Setup
+
+Use Node.js 24 and run these commands from the repository root.
+
+```sh
+npm ci --prefix worker
+npm ci --prefix scraper
 ```
 
-* **Cloudflare Workers + D1 (Free Tier)** (`worker/`): Passphrase-authenticated mobile dashboard, structured watchlist CRUD API, `offer_evaluations` verification ledger, staleness preservation, `Check Now` dispatcher, and verified-only `ntfy.sh` notifier.
-* **GitHub Actions + Playwright (Free Tier)** (`scraper/` & `.github/workflows/price-check.yml`): Runs headless Chromium every 4 hours (`0 */4 * * *`) and on-demand (`workflow_dispatch`).
-* **Design Docs**: See `docs/redesign-analysis.md` and `docs/redesign-plan.md` for full architectural details and Prisjakt discovery design decisions.
+For an existing installation, keep the current Worker runtime secrets and D1 binding. Set these **GitHub Actions repository secrets** in Settings → Secrets and variables → Actions.
 
----
+| Secret | Purpose |
+| --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID` | Account owning the Worker and D1 database |
+| `CLOUDFLARE_API_TOKEN` | Account-scoped token with Workers Scripts Edit and D1 Edit for deployment |
+| `WORKER_URL` | Deployed Worker origin, e.g. `https://ski-price-tracker.example.workers.dev` |
+| `SCRAPER_API_SECRET` | Same random token as the Worker runtime secret |
+| `SERPER_API_KEY` | Optional Google discovery |
 
-## Verification States & Pricing Semantics
+Without both Cloudflare secrets the deploy step prints a warning and skips production changes. After adding them, run **Validate and deploy Cloudflare Worker** on `main` or push to `main`. Remote migrations run before deployment, so keep migrations compatible with the previous Worker until publication succeeds.
 
-Every discovered candidate is explicitly classified rather than silently dropped or assumed in stock:
+### First installation
 
-| Status | Meaning |
-|---|---|
-| `verified_available` | Retailer page confirmed all required attributes, variant-specific price, and in-stock availability. Eligible for ranking, price history, and deal alerts. |
-| `stale` | Previously `verified_available` offer that could not be refreshed due to a transient failure; original timestamp and price preserved. |
-| `unverified` | Candidate missing a required attribute, price, or stock confirmation on the retailer page; never outranks verified offers or triggers deal alerts. |
-| `verified_unavailable` | Retailer explicitly reported the requested variant out of stock (overrides any aggregator in-stock hint). |
-| `verification_failed` | Retailer extraction failed (network error, HTTP 403/503, bot block); price and stock are never fabricated. |
+Subscribe to a private, hard-to-guess ntfy topic. From `worker/`, log in with `npx wrangler login`. For a new installation create a database with `npx wrangler d1 create ski_prices_db` and update `database_id` and the GitHub repository settings in `wrangler.toml`. Verify the account and database before running remote migrations. Configure runtime secrets separately from the Actions deployment token.
 
-Shipping costs are extracted from retailer evidence only. Unknown shipping is stored as `null` (displayed as `+ shipping unknown`), never fabricated as `0` or guessed.
-
----
-
-## Development & Testing
-
-```bash
-# Typecheck both worker and scraper
-npm run typecheck
-
-# Run all deterministic regression tests (45 tests: matcher, extraction, Prisjakt parser, 15 pipeline scenarios, worker persistence/ntfy)
-npm test
-
-# Run opt-in live retailer integration test (requires internet + Playwright Chromium)
-npm run test:scraper:live
-```
-
----
-
-## Setup & Migration Guide
-
-### 1. Set up iPhone Push Notifications (`ntfy.sh`)
-1. Install the free **ntfy** app from the iOS App Store.
-2. Subscribe to a private, hard-to-guess topic name (e.g., `ski-prices-8f3k29x`).
-
-### 2. Deploy Cloudflare Worker & Apply D1 Migrations
-For a **fresh installation** or **upgrading from v1**:
-
-```bash
+```sh
 cd worker
-npm install
-npx wrangler login
-```
-
-If creating a new D1 database, run `npx wrangler d1 create ski_prices_db` and update `database_id` in `worker/wrangler.toml`.
-
-Apply D1 migrations (`0001_init.sql` + additive `0002_redesign_schema.sql` — safe on existing data; preserves existing `products`, `offers`, `scrape_runs`, and `price_history`):
-
-```bash
-# Test locally first
-npm run db:migrate:local
-
-# Apply to production D1 when ready
 npm run db:migrate:remote
-```
-
-Set secrets (first-time setup):
-```bash
-npx wrangler secret put APP_PASSPHRASE       # Dashboard login passphrase
-npx wrangler secret put SESSION_SECRET       # Random 32+ char string
-npx wrangler secret put SCRAPER_API_SECRET   # Random 32+ char shared token
-npx wrangler secret put GITHUB_TOKEN         # GitHub PAT with Actions: Read & Write
-npx wrangler secret put NTFY_TOPIC           # Your private ntfy.sh topic name
-
+npx wrangler secret put APP_PASSPHRASE
+npx wrangler secret put SESSION_SECRET      # random, at least 32 characters
+npx wrangler secret put SCRAPER_API_SECRET  # separate random shared token
+npx wrangler secret put GITHUB_TOKEN        # fine-grained PAT with Actions write on this repo
+npx wrangler secret put NTFY_TOPIC
 npm run deploy
 ```
 
-### 3. Configure GitHub Actions Secrets
-In **Settings → Secrets and variables → Actions**, add:
-* `WORKER_URL`: Your deployed Worker URL (e.g. `https://ski-price-tracker.<subdomain>.workers.dev`)
-* `SCRAPER_API_SECRET`: The exact same shared token you set in Wrangler
+## Validation
 
----
+```sh
+npm run typecheck
+npm test
+npm --prefix scraper exec -- playwright install chromium
+npm --prefix scraper run test:browser
+npm --prefix worker run db:migrate:local -- --force --persist-to ../.local-d1
+npm --prefix worker run deploy -- --dry-run
+```
 
-## Known Limitations
-
-- **Anti-bot / WAF walls**: Retailers behind aggressive Cloudflare/Akamai challenges may block headless Chromium on GitHub Actions; these are explicitly recorded as `verification_failed` (and existing verified offers preserved as `stale`) rather than fabricated.
-- **Unstructured SPA variant selectors**: Retailers that render variant prices exclusively via non-standard canvas/custom widgets without JSON-LD, embedded JSON, or standard ARIA/button/select controls may fall back to `unverified` until a retailer-specific adapter override is added in `scraper/src/extraction/extractor.ts`.
-- **Checkout-only shipping calculation**: Retailers that only calculate shipping after entering a postal code in checkout will report `shippingStatus: 'unknown'` and display product price separately from confirmed total cost.
-- **Live integration validation**: Live scraping against `prisjakt.nu` and external Nordic storefronts depends on current site DOM and network reachability; run `npm run test:scraper:live` in an internet-enabled environment to verify live selector compatibility after storefront updates.
+The regression suite includes in-memory SQLite tests of Worker API routes. Browser tests intercept requests with local fixtures. To use an installed Chromium set `PLAYWRIGHT_EXECUTABLE_PATH`. The optional `npm run test:scraper:live` probes public sites for a sample product and fails if it cannot check a retailer page. Same-repository PRs run this diagnostic without secrets. External availability does not gate deployment.

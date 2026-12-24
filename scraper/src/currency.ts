@@ -1,4 +1,4 @@
-import type { ExchangeRates } from './types.js';
+import type { CurrencyCode, ExchangeRates } from './types.js';
 
 const FALLBACK_RATES: ExchangeRates = {
   SEK: 1,
@@ -36,17 +36,26 @@ export function toSek(
   return Math.round(amount * rate * 100) / 100;
 }
 
+/** Only use a storefront's default if the currency is missing, never if it is unsupported. */
+export function parseCurrency(raw: unknown, fallback: CurrencyCode | null): CurrencyCode | null {
+  const code = String(raw ?? '').toUpperCase().trim();
+  if (!code) return fallback;
+  return code === 'SEK' || code === 'NOK' || code === 'DKK' || code === 'EUR' ? code : null;
+}
+
 export function parsePriceText(
   raw: string,
-  defaultCurrency: 'SEK' | 'NOK' | 'DKK' | 'EUR' = 'SEK'
-): { amount: number; currency: 'SEK' | 'NOK' | 'DKK' | 'EUR' } | null {
+  defaultCurrency: CurrencyCode | null = 'SEK'
+): { amount: number; currency: CurrencyCode } | null {
   if (!raw) return null;
   const upper = raw.toUpperCase();
-  let currency: 'SEK' | 'NOK' | 'DKK' | 'EUR' = defaultCurrency;
+  if (/[£$¥]|\b(?:GBP|USD|CAD|CHF|PLN|CZK|HUF|ISK|AUD|CNY|JPY|RON|ZŁ)\b/.test(upper)) return null;
+  let currency = defaultCurrency;
   if (upper.includes('EUR') || upper.includes('€')) currency = 'EUR';
   else if (upper.includes('NOK')) currency = 'NOK';
   else if (upper.includes('DKK')) currency = 'DKK';
-  else if (upper.includes('SEK') || upper.includes('KR')) currency = defaultCurrency;
+  else if (upper.includes('SEK')) currency = 'SEK';
+  if (!currency) return null;
 
   // Normalize Swedish/Nordic formatting: "1 299,50 kr" or "1.299,00" or "1299:-"
   const cleaned = raw

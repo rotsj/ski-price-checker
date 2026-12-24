@@ -20,7 +20,7 @@ import { detectTextAvailability } from './html-extractor.js';
 export async function probeInteractiveVariants(
   page: Page,
   spec: ProductSpecification,
-  defaultCurrency: CurrencyCode = 'SEK'
+  defaultCurrency: CurrencyCode | null = 'SEK'
 ): Promise<ExtractedVariant[]> {
   const probed: ExtractedVariant[] = [];
 

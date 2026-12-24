@@ -1,3 +1,4 @@
+import { assertPageAccessible } from '../access.js';
 import type { BrowserContext, Page } from 'playwright';
 import type { CandidateRejectionRecord, DiscoveryCandidate } from '../domain/models.js';
 import type { ProductSpecification } from '../domain/spec.js';
@@ -180,6 +181,7 @@ async function extractRawOfferRows(page: Page, maxOffers: number): Promise<{
           offerTitle,
           priceText: priceEl?.textContent?.trim() || '',
           shopHref,
+          rowText: row.textContent || '',
         });
       }
       return { noStores, rows };
@@ -259,29 +261,7 @@ export const prisjaktDiscoverySource: DiscoverySource = {
           waitUntil: 'domcontentloaded',
           timeout: budget.navigationTimeoutMs,
         });
-        const status = response ? response.status() : null;
-        const headers = response ? await response.allHeaders() : {};
-        const cfMitigated = headers['cf-mitigated'] || null;
-
-        if (status && status >= 400) {
-          const pageTitle = await page.title().catch(() => '');
-          console.log(
-            JSON.stringify({
-              level: 'warn',
-              event: 'prisjakt_navigation_diagnostic',
-              requestedUrl: searchUrl,
-              finalUrl: page.url(),
-              httpStatus: status,
-              pageTitle,
-              cfMitigated,
-              server: headers['server'] || null,
-            })
-          );
-          const challengeHint = cfMitigated ? ` (cf-mitigated: ${cfMitigated})` : '';
-          throw new Error(
-            `Prisjakt search returned HTTP ${status}${challengeHint} for query "${query}"`
-          );
-        }
+        await assertPageAccessible(page, response, 'Prisjakt search');
 
         await dismissPrisjaktCookies(page);
         await page
@@ -294,6 +274,9 @@ export const prisjaktDiscoverySource: DiscoverySource = {
 
         const pageTitle = await page.title().catch(() => '');
         const rawCards = await extractRawSearchCards(page);
+        if (!rawCards.length && !/inga (?:träffar|resultat|produkter)|hittade (?:inga|inte)|0 träffar/i.test(await page.locator('body').innerText())) {
+          throw new Error('Unrecognized Prisjakt search page');
+        }
         const cards = parsePrisjaktSearchCards(rawCards);
         const filtered = filterPrisjaktSearchCards(cards, spec, budget.maxListingsPerQuery, query);
         rejections.push(...filtered.rejections);
@@ -304,9 +287,8 @@ export const prisjaktDiscoverySource: DiscoverySource = {
             event: 'prisjakt_search_diagnostic',
             requestedUrl: searchUrl,
             finalUrl: page.url(),
-            httpStatus: status,
+            httpStatus: response?.status(),
             pageTitle,
-            cfMitigated,
             rawCardCount: rawCards.length,
             parsedCardCount: cards.length,
             productListingCount: filtered.productListings.length,
@@ -330,6 +312,8 @@ export const prisjaktDiscoverySource: DiscoverySource = {
         for (const listing of filtered.productListings) {
           if (candidates.length >= budget.maxCandidatesPerSource) break;
           if (!listing.productUrl || !listing.prisjaktProductId) continue;
+          const url = new URL(listing.productUrl);
+          if (url.origin !== 'https://www.prisjakt.nu' || !/^\/produ(?:kt|ct)\.php$/.test(url.pathname)) continue;
           if (visitedProductIds.has(listing.prisjaktProductId)) continue;
           visitedProductIds.add(listing.prisjaktProductId);
 
@@ -341,25 +325,7 @@ export const prisjaktDiscoverySource: DiscoverySource = {
             waitUntil: 'domcontentloaded',
             timeout: budget.navigationTimeoutMs,
           });
-          const prodStatus = prodResp ? prodResp.status() : null;
-          const prodHeaders = prodResp ? await prodResp.allHeaders() : {};
-          if (prodStatus && prodStatus >= 400) {
-            console.log(
-              JSON.stringify({
-                level: 'warn',
-                event: 'prisjakt_product_diagnostic',
-                requestedUrl: listing.productUrl,
-                finalUrl: page.url(),
-                httpStatus: prodStatus,
-                cfMitigated: prodHeaders['cf-mitigated'] || null,
-              })
-            );
-            // Stop further listing visits if Cloudflare begins challenging this session
-            if (prodHeaders['cf-mitigated'] || prodStatus === 403 || prodStatus === 429) {
-              break;
-            }
-            continue;
-          }
+          await assertPageAccessible(page, prodResp, 'Prisjakt product listing');
 
           await dismissPrisjaktCookies(page);
           await page
@@ -369,6 +335,7 @@ export const prisjaktDiscoverySource: DiscoverySource = {
 
           const extracted = await extractRawOfferRows(page, budget.maxOffersPerListing);
           if (extracted.noStores) continue;
+          if (!extracted.rows.length) throw new Error('Unrecognized Prisjakt listing page');
 
           const parsedOffers = parsePrisjaktOfferRows(normalizeExtractedOfferRows(extracted.rows));
           console.log(
@@ -377,7 +344,7 @@ export const prisjaktDiscoverySource: DiscoverySource = {
               event: 'prisjakt_product_diagnostic',
               requestedUrl: listing.productUrl,
               finalUrl: page.url(),
-              httpStatus: prodStatus,
+              httpStatus: prodResp?.status(),
               pageTitle: await page.title().catch(() => ''),
               extractedOfferCount: parsedOffers.length,
             })
@@ -393,6 +360,9 @@ export const prisjaktDiscoverySource: DiscoverySource = {
       }
 
       return { candidates, queriesRun, rejections };
+    } catch (error) {
+      if (!candidates.length) throw error;
+      return { candidates, queriesRun, rejections, errorMessage: String(error) };
     } finally {
       await page.close();
     }

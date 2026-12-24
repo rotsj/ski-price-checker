@@ -9,8 +9,12 @@ import {
   buildProductSummaryItem,
   convertLegacyOfferToEvaluated,
   effectivePriceSek,
+  LATEST_RESULTS_RUN,
   mergeWithPreviousVerifiedOffers,
+  normalizeEvaluationRow,
+  recentRetailerUrls,
   rowToEvaluatedOffer,
+  VERIFIED_HISTORY,
 } from './persistence';
 import type {
   Env,
@@ -116,6 +120,7 @@ export default {
           'SELECT id, name, brand, model_keywords, sizes_json, negative_keywords, target_price_sek, spec_json FROM products WHERE active = 1 ORDER BY id ASC'
         ).all<ProductRow>();
 
+        const retailerUrls = await recentRetailerUrls(env.DB);
         const products = results.map((row) => ({
           id: row.id,
           name: row.name,
@@ -125,6 +130,7 @@ export default {
           negativeKeywords: row.negative_keywords,
           targetPriceSek: row.target_price_sek,
           spec: parseSpecJson(row.spec_json),
+          retailerUrls: retailerUrls.get(row.id) || [],
         }));
 
         return json({ products });
@@ -172,10 +178,10 @@ export default {
             `SELECT *
              FROM offer_evaluations
              WHERE product_id = ?
-               AND run_id = (SELECT MAX(run_id) FROM offer_evaluations WHERE product_id = ?)
+               AND run_id = ${LATEST_RESULTS_RUN}
                AND verification_status IN ('verified_available', 'stale')`
           )
-            .bind(prod.id, prod.id)
+            .bind(prod.id)
             .all<OfferEvaluationRow>();
 
           const previousVerified = prevRowsRes.results.map(rowToEvaluatedOffer);
@@ -238,7 +244,8 @@ export default {
 
           // Look up previous best price before inserting new verified price_history point
           const prevHist = await env.DB.prepare(
-            `SELECT best_total_sek FROM price_history WHERE product_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1`
+            `SELECT best_total_sek FROM price_history WHERE product_id = ? AND ${VERIFIED_HISTORY}
+             ORDER BY recorded_at DESC, id DESC LIMIT 1`
           )
             .bind(prod.id)
             .first<{ best_total_sek: number }>();
@@ -255,7 +262,7 @@ export default {
             (o) =>
               o.verificationStatus === 'verified_available' &&
               o.deliveryEligible !== 'no' &&
-              effectivePriceSek(o) !== null
+              (effectivePriceSek(o) ?? 0) > 0
           );
           if (bestVerified) {
             const bestEff = effectivePriceSek(bestVerified)!;
@@ -369,17 +376,12 @@ export default {
         ).all<ProductRow>();
 
         const latestEvalRes = await env.DB.prepare(
-          `SELECT oe.*
-           FROM offer_evaluations oe
-           INNER JOIN (
-             SELECT product_id, MAX(run_id) AS max_run_id
-             FROM offer_evaluations
-             GROUP BY product_id
-           ) latest ON oe.product_id = latest.product_id AND oe.run_id = latest.max_run_id
-           ORDER BY oe.id ASC`
+          `SELECT * FROM offer_evaluations
+           WHERE run_id = ${LATEST_RESULTS_RUN}
+           ORDER BY id ASC`
         ).all<OfferEvaluationRow>();
 
-        // Legacy fallback for products that only have pre-redesign rows in `offers`
+        // Only fall back to legacy rows before the first full watchlist result.
         const legacyOffersRes = await env.DB.prepare(
           `SELECT o.*
            FROM offers o
@@ -388,12 +390,14 @@ export default {
              FROM offers
              GROUP BY product_id
            ) latest ON o.product_id = latest.product_id AND o.run_id = latest.max_run_id
+           WHERE ${LATEST_RESULTS_RUN} IS NULL
            ORDER BY o.total_sek ASC`
         ).all<Record<string, unknown>>();
 
         const historyRes = await env.DB.prepare(
           `SELECT product_id, best_total_sek, recorded_at
            FROM price_history
+           WHERE ${VERIFIED_HISTORY}
            ORDER BY recorded_at DESC, id DESC
            LIMIT 200`
         ).all<{ product_id: number; best_total_sek: number; recorded_at: string }>();
@@ -409,7 +413,7 @@ export default {
         const evalsByProduct = new Map<number, OfferEvaluationRow[]>();
         for (const ev of latestEvalRes.results) {
           const arr = evalsByProduct.get(ev.product_id) || [];
-          arr.push(ev);
+          arr.push(normalizeEvaluationRow(ev));
           evalsByProduct.set(ev.product_id, arr);
         }
 
@@ -608,7 +612,7 @@ export default {
           `SELECT best_total_sek, best_price_sek, shipping_status, confirmed_total_sek,
                   best_store, best_url, matched_size, variant_label, recorded_at
            FROM price_history
-           WHERE product_id = ?
+           WHERE product_id = ? AND ${VERIFIED_HISTORY}
            ORDER BY recorded_at DESC, id DESC
            LIMIT 30`
         )
@@ -618,18 +622,20 @@ export default {
         const evaluations = await env.DB.prepare(
           `SELECT *
            FROM offer_evaluations
-           WHERE product_id = ? AND run_id = (SELECT MAX(run_id) FROM offer_evaluations WHERE product_id = ?)
+           WHERE product_id = ? AND run_id = ${LATEST_RESULTS_RUN}
            ORDER BY id ASC`
         )
-          .bind(id, id)
+          .bind(id)
           .all<OfferEvaluationRow>();
 
-        let offers: unknown[] = evaluations.results;
+        const evalRows = evaluations.results.map(normalizeEvaluationRow);
+        let offers: unknown[] = evalRows;
         if (offers.length === 0) {
           const legacy = await env.DB.prepare(
             `SELECT store_name, store_country, source, product_title, matched_size, price_original, currency, shipping_sek, total_sek, url, checked_at
              FROM offers
              WHERE product_id = ? AND run_id = (SELECT MAX(run_id) FROM offers WHERE product_id = ?)
+               AND ${LATEST_RESULTS_RUN} IS NULL
              ORDER BY total_sek ASC`
           )
             .bind(id, id)
@@ -639,7 +645,7 @@ export default {
 
         return json({
           history: history.results,
-          evaluations: evaluations.results,
+          evaluations: evalRows,
           offers,
         });
       }

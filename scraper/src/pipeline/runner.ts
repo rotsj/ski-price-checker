@@ -1,4 +1,8 @@
+import { isAccessRestriction } from '../access.js';
+import { isRetailerUrl } from '../../../shared/retailer-url.js';
+import { buildOffersFromPrisjaktCandidates } from './prisjakt-hints.js';
 import type { BrowserContext } from 'playwright';
+import { merchantSources } from '../discovery/sources.js';
 import { buildDiscoveryQueries } from '../discovery/query-builder.js';
 import {
   DEFAULT_DISCOVERY_BUDGET,
@@ -20,7 +24,6 @@ import { deduplicateOffers, rankOffers } from '../domain/ranking.js';
 import { resolveProductSpecification, type ProductSpecification, type WatchlistProduct } from '../domain/spec.js';
 import { extractRetailerProductWithPlaywright } from '../extraction/extractor.js';
 import {
-  defaultHttpRedirectResolver,
   resolveAndDeduplicateCandidates,
   type RedirectResolverFn,
 } from '../resolution/resolver.js';
@@ -38,10 +41,12 @@ export type RetailerExtractorFn = (
 
 export interface PipelineOptions {
   discoverySources: DiscoverySource[];
+  followMerchantHints?: boolean;
   budget?: Partial<DiscoveryBudget>;
   maxDiscoveryConcurrency?: number;
   maxVerificationConcurrency?: number;
   maxRetailerPagesPerProduct?: number;
+  maxRunMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
   hostRateLimitMs?: number;
@@ -73,11 +78,6 @@ async function runWithConcurrency<T>(
   return results;
 }
 
-function isAccessRestrictionError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /HTTP\s+(?:403|429)|cf-mitigated|challenge/i.test(msg);
-}
-
 async function withRetries<T>(
   fn: () => Promise<T>,
   maxRetries: number,
@@ -89,7 +89,7 @@ async function withRetries<T>(
       return await fn();
     } catch (err) {
       lastErr = err;
-      if (isAccessRestrictionError(err)) {
+      if (isAccessRestriction(err)) {
         throw err;
       }
       if (attempt < maxRetries && baseDelayMs > 0) {
@@ -111,18 +111,12 @@ class HostRateLimiter {
 
   async wait(url: string): Promise<void> {
     if (this.minIntervalMs <= 0) return;
-    let host = 'default';
-    try {
-      host = new URL(url).hostname.toLowerCase();
-    } catch {
-      // ignore
-    }
-    const prev = this.lastHit.get(host) || 0;
-    const elapsed = Date.now() - prev;
-    if (elapsed < this.minIntervalMs) {
-      await new Promise((r) => setTimeout(r, this.minIntervalMs - elapsed));
-    }
-    this.lastHit.set(host, Date.now());
+    const host = new URL(url).hostname;
+    // Reserve a slot before sleeping so concurrent waiters cannot burst together.
+    const now = Date.now();
+    const slot = Math.max(now, (this.lastHit.get(host) || 0) + this.minIntervalMs);
+    this.lastHit.set(host, slot);
+    if (slot > now) await new Promise((r) => setTimeout(r, slot - now));
   }
 }
 
@@ -149,7 +143,9 @@ export async function runPriceCheckPipeline(
   const maxRetailerPagesPerProduct = options.maxRetailerPagesPerProduct ?? 30;
   const maxRetries = options.maxRetries ?? 1;
   const retryBaseDelayMs = options.retryBaseDelayMs ?? 250;
-  const resolveRedirect = options.resolveRedirect || defaultHttpRedirectResolver;
+  const deadline = startedMs + (options.maxRunMs ?? Infinity);
+  const blockedSources = new Map<string, string>();
+  const blockedHosts = new Set<string>();
   const rateLimiter = new HostRateLimiter(options.hostRateLimitMs ?? 300);
 
   const extractRetailer: RetailerExtractorFn =
@@ -159,11 +155,11 @@ export async function runPriceCheckPipeline(
         throw new Error('BrowserContext is required when no custom extractRetailer is provided');
       }
       const targetUrl = candidate.resolvedUrl || candidate.rawUrl;
-      await rateLimiter.wait(targetUrl);
       return extractRetailerProductWithPlaywright(context, targetUrl, spec, {
         storeName: candidate.storeNameHint,
         storeCountry: candidate.storeCountryHint,
         timeoutMs: budget.navigationTimeoutMs,
+        maxSiblingHops: 1,
       });
     });
 
@@ -174,6 +170,7 @@ export async function runPriceCheckPipeline(
   let totalRetailerFailures = 0;
 
   for (const product of products) {
+    if (Date.now() >= deadline) break;
     const prodStart = Date.now();
     const spec = resolveProductSpecification(product);
     const queries = buildDiscoveryQueries(spec, { maxQueries: budget.maxQueriesPerSource });
@@ -185,30 +182,46 @@ export async function runPriceCheckPipeline(
     });
 
     const sourceReports: SourceExecutionReport[] = [];
-    const discoveredCandidates: DiscoveryCandidate[] = [];
+    // Previous prices are never reused. Prioritize a bounded set of known
+    // retailer pages, then interleave new sources in a deterministic order.
+    const discoveredCandidates: DiscoveryCandidate[] = (product.retailerUrls || [])
+      .filter(isRetailerUrl).slice(0, 5).map((url) => ({
+        candidateKey: url, rawUrl: url, productId: product.id, titleHint: product.name,
+        provenance: [{ source: 'direct_store', sourceName: 'Retailer refresh',
+          query: queries[0], discoveredAt: new Date().toISOString() }],
+      }));
+    const batches: DiscoveryCandidate[][] = [];
     const productRejections: CandidateRejectionRecord[] = [];
 
     // Stage 1: Broad Product Discovery
-    const discoveryTasks = options.discoverySources.map((source) => async () => {
+    const discover = (source: DiscoverySource, index: number) => async () => {
       const srcStart = Date.now();
       totalSourceAttempts++;
       try {
+        if (Date.now() >= deadline) throw new Error('Run time budget exhausted');
+        const blocked = blockedSources.get(source.name);
+        if (blocked) throw new Error(`Skipped after earlier restriction: ${blocked}`);
         const output = await withRetries(
           () => source.discover(context as BrowserContext, product.id, spec, queries, budget),
-          maxRetries,
+          source.sourceType === 'google_search' ? 0 : maxRetries,
           retryBaseDelayMs
         );
+        if (output.errorMessage) {
+          totalSourceFailures++;
+          if (isAccessRestriction(output.errorMessage)) blockedSources.set(source.name, output.errorMessage);
+        }
         const report: SourceExecutionReport = {
           source: source.name,
           sourceType: source.sourceType,
-          status: 'succeeded',
+          status: output.errorMessage ? 'failed' : 'succeeded',
+          errorMessage: output.errorMessage,
           queriesRun: output.queriesRun,
           candidatesFound: output.candidates.length,
           candidatesRejectedAtDiscovery: output.rejections.length,
           durationMs: Date.now() - srcStart,
         };
         sourceReports.push(report);
-        discoveredCandidates.push(...output.candidates);
+        batches[index] = output.candidates;
         productRejections.push(...output.rejections);
 
         logger.info('discovery_source_completed', {
@@ -217,11 +230,13 @@ export async function runPriceCheckPipeline(
           queriesRun: output.queriesRun,
           candidatesFound: output.candidates.length,
           rejected: output.rejections.length,
+          error: output.errorMessage,
           durationMs: report.durationMs,
         });
       } catch (err) {
         totalSourceFailures++;
         const msg = err instanceof Error ? err.message : String(err);
+        if (isAccessRestriction(err) && !blockedSources.has(source.name)) blockedSources.set(source.name, msg);
         const report: SourceExecutionReport = {
           source: source.name,
           sourceType: source.sourceType,
@@ -240,22 +255,35 @@ export async function runPriceCheckPipeline(
           durationMs: report.durationMs,
         });
       }
-    });
+    };
 
-    await runWithConcurrency(discoveryTasks, maxDiscoveryConcurrency);
-
-    // Stage 2: Candidate Resolution & Deduplication
-    const resolvedCandidates = await resolveAndDeduplicateCandidates(
-      discoveredCandidates,
-      resolveRedirect
-    );
-    const boundedCandidates = resolvedCandidates.slice(0, maxRetailerPagesPerProduct);
-
-    // Pause briefly between aggregator discovery and retailer verification so we do not
-    // immediately burst redirect endpoints on the same aggregator host.
-    if (boundedCandidates.length > 0 && (options.hostRateLimitMs ?? 300) > 0) {
-      await new Promise((r) => setTimeout(r, options.hostRateLimitMs ?? 300));
+    await runWithConcurrency(options.discoverySources.map(discover), maxDiscoveryConcurrency);
+    if (options.followMerchantHints) {
+      const merchants = batches.flat()
+        .filter((c) => c.provenance.some((p) => p.source === 'prisjakt'))
+        .map((c) => c.storeNameHint || '');
+      const extra = merchantSources(merchants, options.discoverySources);
+      const offset = options.discoverySources.length;
+      await runWithConcurrency(extra.map((s, i) => discover(s, offset + i)), maxDiscoveryConcurrency);
     }
+
+    for (let i = 0; batches.some((batch) => batch.length > i); i++) {
+      for (const batch of batches) {
+        if (batch?.[i]) discoveredCandidates.push(batch[i]);
+      }
+    }
+
+    const resolvedCandidates = await resolveAndDeduplicateCandidates(
+      discoveredCandidates, options.resolveRedirect
+    );
+    const direct = resolvedCandidates.filter((c) => isRetailerUrl(c.resolvedUrl!));
+    const boundedCandidates = direct.slice(0, maxRetailerPagesPerProduct);
+    const hints = buildOffersFromPrisjaktCandidates(
+      resolvedCandidates.filter((c) => !isRetailerUrl(c.resolvedUrl!) &&
+        c.provenance.some((p) => p.source === 'prisjakt')),
+      spec, rates
+    );
+    productRejections.push(...hints.rejections);
 
     logger.info('candidate_resolution_completed', {
       productId: product.id,
@@ -265,13 +293,13 @@ export async function runPriceCheckPipeline(
     });
 
     // Stage 3, 4 & 5: Retailer Extraction, Strict Matching & Verification
-    const productOffers: EvaluatedOffer[] = [];
+    const productOffers = hints.offers;
     let retailerPagesAttempted = 0;
     let retailerPagesFailed = 0;
     let variantsEvaluated = 0;
     let verifiedAvailableCount = 0;
     let verifiedUnavailableCount = 0;
-    let unverifiedCount = 0;
+    let unverifiedCount = hints.offers.length;
     let confirmedMismatchCount = 0;
     let verificationFailedCount = 0;
 
@@ -280,7 +308,19 @@ export async function runPriceCheckPipeline(
       const verifyStart = Date.now();
       try {
         const extractedPages = await withRetries(
-          () => extractRetailer(candidate, spec),
+          async () => {
+            const url = candidate.resolvedUrl!;
+            const host = new URL(url).hostname;
+            await rateLimiter.wait(url);
+            if (Date.now() >= deadline) throw new Error('Run time budget exhausted');
+            if (blockedHosts.has(host)) throw new Error('Skipped after earlier challenge page');
+            try {
+              return await extractRetailer(candidate, spec);
+            } catch (error) {
+              if (isAccessRestriction(error)) blockedHosts.add(host);
+              throw error;
+            }
+          },
           maxRetries,
           retryBaseDelayMs
         );
@@ -360,7 +400,11 @@ export async function runPriceCheckPipeline(
   let status: PipelineRunStatus = 'completed';
   let errorMessage: string | undefined;
 
-  if (totalSourceAttempts > 0 && totalSourceFailures === totalSourceAttempts) {
+  if (allDiagnostics.length < products.length) {
+    status = allDiagnostics.length ? 'partial_failure' : 'failed';
+    errorMessage = `Time limit reached after ${allDiagnostics.length}/${products.length} products.`;
+  } else if (totalSourceAttempts > 0 && totalSourceFailures === totalSourceAttempts &&
+      !allDiagnostics.some((d) => d.retailerPagesAttempted > d.retailerPagesFailed)) {
     status = 'failed';
     errorMessage = `All ${totalSourceAttempts} discovery source executions failed.`;
   } else if (totalSourceFailures > 0 || totalRetailerFailures > 0) {

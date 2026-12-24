@@ -2,7 +2,7 @@ import type { ProductIdentifiers } from './spec.js';
 
 export type CurrencyCode = 'SEK' | 'NOK' | 'DKK' | 'EUR';
 export type CountryCode = 'SE' | 'NO' | 'DK' | 'FI' | 'EU';
-export type DiscoverySourceId = 'prisjakt' | 'google_shopping' | 'direct_store';
+export type DiscoverySourceId = 'prisjakt' | 'google_shopping' | 'google_search' | 'direct_store';
 export type AvailabilityState = 'in_stock' | 'out_of_stock' | 'unknown';
 export type ShippingStatus = 'free' | 'confirmed' | 'unknown';
 export type DeliveryEligibility = 'yes' | 'no' | 'unknown';

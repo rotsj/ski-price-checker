@@ -14,10 +14,8 @@ import {
 import { buildDiscoveryQueries } from '../discovery/query-builder.js';
 import type { ExchangeRates } from '../domain/models.js';
 import type { ProductSpecification } from '../domain/spec.js';
-import {
-  buildOffersFromPrisjaktCandidates,
-  runPrisjaktOnlyPipeline,
-} from '../pipeline/prisjakt-only.js';
+import { buildOffersFromPrisjaktCandidates } from '../pipeline/prisjakt-hints.js';
+import { runPriceCheckPipeline } from '../pipeline/runner.js';
 import { PipelineLogger } from '../pipeline/logger.js';
 import { resolveAndDeduplicateCandidates } from '../resolution/resolver.js';
 import { canonicalizeUrl, unwrapRedirectUrlSync } from '../resolution/url-normalizer.js';
@@ -273,7 +271,7 @@ test('inferPrisjaktRowStock distinguishes in-stock, delivery time, and out-of-st
   assert.equal(inferPrisjaktRowStock('899 kr'), null);
 });
 
-test('buildOffersFromPrisjaktCandidates ranks lowest in-stock offer without size filtering and drops out-of-stock & lenses', () => {
+test('Prisjakt prices remain unverified and out-of-stock hints are dropped', () => {
   const rates: ExchangeRates = { SEK: 1, NOK: 1, DKK: 1.5, EUR: 11.3 };
   const k2Spec: ProductSpecification = {
     brand: 'K2',
@@ -362,17 +360,17 @@ test('buildOffersFromPrisjaktCandidates ranks lowest in-stock offer without size
   assert.equal(offers[1].priceSek, 1139);
 });
 
-test('runPrisjaktOnlyPipeline reports partial_failure when one product fails and failed when all fail', async () => {
+test('runPriceCheckPipeline reports partial_failure when one product fails and failed when all fail', async () => {
   const rates: ExchangeRates = { SEK: 1, NOK: 1, DKK: 1.5, EUR: 11.3 };
   const products = [
     { id: 1, name: 'Phase MIPS', brand: 'K2', modelKeywords: 'Phase MIPS', sizes: ['L'], negativeKeywords: '', targetPriceSek: 700 },
     { id: 2, name: 'Flight Deck', brand: 'Oakley', modelKeywords: 'Flight Deck', sizes: ['L'], negativeKeywords: '', targetPriceSek: 1400 },
   ];
 
-  const partial = await runPrisjaktOnlyPipeline(null, products, rates, {
-    interProductDelayMs: 0,
+  const partial = await runPriceCheckPipeline(null, products, rates, {
+    maxRetries: 1,
     logger: new PipelineLogger({ silent: true }),
-    discoverySource: {
+    discoverySources: [{
       name: 'Prisjakt.nu',
       sourceType: 'prisjakt',
       async discover(_ctx, productId, _spec, queries) {
@@ -391,28 +389,32 @@ test('runPrisjaktOnlyPipeline reports partial_failure when one product fails and
               aggregatorPrice: 499,
               aggregatorCurrency: 'SEK',
               aggregatorInStockHint: true,
-              provenance: [],
+              provenance: [{ source: 'prisjakt', sourceName: 'Prisjakt.nu', query: queries[0], discoveredAt: '2026-01-01' }],
             },
           ],
         };
       },
-    },
+    }],
   });
 
   assert.equal(partial.status, 'partial_failure');
   assert.equal(partial.offers.length, 1);
   assert.equal(partial.offers[0].priceSek, 499);
+  assert.equal(partial.offers[0].verifiedAt, null);
+  assert.equal(partial.offers[0].availability, 'unknown');
+  assert.equal(partial.offers[0].verificationStatus, 'unverified');
+  assert.equal(partial.diagnostics[0].retailerPagesAttempted, 0);
 
-  const failed = await runPrisjaktOnlyPipeline(null, products, rates, {
-    interProductDelayMs: 0,
+  const failed = await runPriceCheckPipeline(null, products, rates, {
+    maxRetries: 1,
     logger: new PipelineLogger({ silent: true }),
-    discoverySource: {
+    discoverySources: [{
       name: 'Prisjakt.nu',
       sourceType: 'prisjakt',
       async discover() {
         throw new Error('HTTP 403');
       },
-    },
+    }],
   });
   assert.equal(failed.status, 'failed');
   assert.equal(failed.offers.length, 0);

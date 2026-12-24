@@ -57,6 +57,7 @@ const OUT_OF_STOCK_PATTERNS = [
   /inte\s+i\s+lager/i,
   /tillf[aä]lligt\s+slut/i,
   /out\s+of\s+stock/i,
+  /not\s+(?:currently\s+)?(?:available|in\s+stock)/i,
   /sold\s+out/i,
   /unavailable/i,
   /utsolgt/i,
@@ -288,8 +289,9 @@ export function buildHtmlSnapshotFromRawHtml(url: string, rawHtml: string): Html
  */
 export function extractFromHtmlSnapshot(
   snapshot: HtmlPageSnapshot,
-  defaultCurrency: CurrencyCode = 'SEK',
-  destinationCountry: CountryCode = 'SE'
+  defaultCurrency: CurrencyCode | null = 'SEK',
+  destinationCountry: CountryCode = 'SE',
+  domesticStore = true
 ): HtmlExtractionOutput {
   const title = snapshot.h1 || snapshot.ogTitle || snapshot.title || '';
   const displayedPrice = snapshot.displayedPriceText
@@ -401,7 +403,8 @@ export function extractFromHtmlSnapshot(
     snapshot.shippingText,
     displayedPrice?.currency || defaultCurrency,
     destinationCountry,
-    displayedPrice?.amount ?? null
+    displayedPrice?.amount ?? null,
+    domesticStore
   );
 
   return {

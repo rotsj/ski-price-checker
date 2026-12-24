@@ -1,3 +1,4 @@
+import { isRetailerUrl } from '../../shared/retailer-url';
 import type {
   EvaluatedOfferInput,
   OfferEvaluationRow,
@@ -15,6 +16,97 @@ const STATUS_RANK: Record<VerificationStatus, number> = {
   verification_failed: 4,
   confirmed_mismatch: 5,
 };
+
+// Every scraper submission covers the active watchlist. Empty submissions count
+// too. A manual dispatch that failed before the scraper ran has no summary.
+export const LATEST_RESULTS_RUN = `(
+  SELECT MAX(id) FROM scrape_runs
+  WHERE run_outcome IS NOT NULL AND summary_text IS NOT NULL
+)`;
+
+// The old Prisjakt-only pipeline wrote unverified clickout prices into history.
+// Retain the data, but don't use it as a baseline for alerts or price charts.
+export const VERIFIED_HISTORY = `NOT EXISTS (
+  SELECT 1 FROM offer_evaluations e
+  WHERE e.product_id = price_history.product_id AND e.run_id = price_history.run_id
+    AND e.offer_key LIKE 'prisjakt::%' AND e.url = price_history.best_url
+    AND e.verification_status = 'verified_available'
+)`;
+
+function verificationIssue(
+  status: VerificationStatus,
+  key: string,
+  delivery: EvaluatedOfferInput['deliveryEligible'],
+  country: string,
+  currency: string | null,
+  url: string
+): string | null {
+  if (status !== 'verified_available' && status !== 'stale') return null;
+  if (key.startsWith('prisjakt::')) return 'Prisjakt listing only. No retailer verification.';
+  if (!isRetailerUrl(url)) return 'Missing direct retailer URL';
+  if (delivery === 'no') return 'Does not ship to Sweden';
+  if (delivery !== 'yes' && !(country === 'SE' && currency === 'SEK')) {
+    return 'Delivery to Sweden unconfirmed';
+  }
+  return null;
+}
+
+export function normalizeEvaluationRow(row: OfferEvaluationRow): OfferEvaluationRow {
+  const reason = verificationIssue(row.verification_status, row.offer_key, row.delivery_eligible,
+    row.store_country, row.currency, row.url);
+  if (!reason) return row;
+  return {
+    ...row,
+    verification_status: 'unverified',
+    in_stock: 0,
+    availability: 'unknown',
+    verified_at: null,
+    stale_reason: null,
+    reasons_json: JSON.stringify([reason]),
+  };
+}
+
+function normalizeOffer(offer: EvaluatedOfferInput): EvaluatedOfferInput {
+  const reason = verificationIssue(offer.verificationStatus, offer.offerKey, offer.deliveryEligible,
+    offer.storeCountry, offer.currency, offer.url);
+  if (!reason) return offer;
+  return {
+    ...offer,
+    verificationStatus: 'unverified',
+    inStock: false,
+    availability: 'unknown',
+    verifiedAt: null,
+    stale: false,
+    staleReason: undefined,
+    reasons: [reason],
+  };
+}
+
+// Return URL seeds only. Every price, variant, stock and shipping fact must
+// be collected again before an offer can be considered verified.
+export async function recentRetailerUrls(db: D1Database): Promise<Map<number, string[]>> {
+  const { results } = await db.prepare(
+    `SELECT product_id, url, MAX(verified_at) AS last_verified
+     FROM offer_evaluations
+     WHERE product_id IN (SELECT id FROM products WHERE active = 1)
+       AND verification_status IN ('verified_available', 'verified_unavailable')
+       AND datetime(verified_at) >= datetime('now', '-30 days')
+       AND delivery_eligible <> 'no' AND offer_key NOT LIKE 'prisjakt::%'
+       AND url LIKE 'https://%'
+     GROUP BY product_id, canonical_url
+     ORDER BY run_id DESC, verification_status = 'verified_available' DESC,
+              COALESCE(confirmed_total_sek, price_sek) ASC NULLS LAST, last_verified DESC`
+  ).all<{ product_id: number; url: string }>();
+
+  const urls = new Map<number, string[]>();
+  for (const { product_id, url } of results) {
+    const list = urls.get(product_id) || [];
+    if (list.length >= 5 || list.includes(url) || !isRetailerUrl(url)) continue;
+    list.push(url);
+    urls.set(product_id, list);
+  }
+  return urls;
+}
 
 export function effectivePriceSek(offer: {
   confirmedTotalSek: number | null;
@@ -144,31 +236,26 @@ export function mergeWithPreviousVerifiedOffers(
   runStatus: PipelineRunStatus,
   nowIso: string
 ): EvaluatedOfferInput[] {
-  const incomingByKey = new Map<string, EvaluatedOfferInput>();
+  const normalized = incomingOffers.map(normalizeOffer);
+  const incomingKeys = new Set<string>();
   const failedCanonicalUrls = new Set<string>();
 
-  for (const offer of incomingOffers) {
-    incomingByKey.set(offer.offerKey, offer);
+  for (const offer of normalized) {
+    incomingKeys.add(offer.offerKey);
     if (offer.verificationStatus === 'verification_failed') {
       failedCanonicalUrls.add(offer.canonicalUrl);
     }
   }
 
   const staleCarryovers: EvaluatedOfferInput[] = [];
-  for (const prev of previousVerifiedOffers) {
+  for (const prev of previousVerifiedOffers.map(normalizeOffer)) {
     if (prev.verificationStatus !== 'verified_available' && prev.verificationStatus !== 'stale') {
       continue;
     }
 
-    const refreshed = incomingByKey.get(prev.offerKey);
-    if (
-      refreshed &&
-      (refreshed.verificationStatus === 'verified_available' ||
-        refreshed.verificationStatus === 'verified_unavailable' ||
-        refreshed.verificationStatus === 'stale')
-    ) {
-      continue;
-    }
+    // A current evaluation, even an unverified one (e.g. delivery denied),
+    // supersedes stale data for the exact same variant.
+    if (incomingKeys.has(prev.offerKey)) continue;
 
     const urlFailed = failedCanonicalUrls.has(prev.canonicalUrl);
     if (runStatus !== 'completed' || urlFailed) {
@@ -185,12 +272,13 @@ export function mergeWithPreviousVerifiedOffers(
         stale: true,
         staleReason,
         checkedAt: nowIso,
-        reasons: [...(prev.reasons || []), staleReason],
+        reasons: [...new Set([...(prev.reasons || []), staleReason])],
       });
+      incomingKeys.add(prev.offerKey);
     }
   }
 
-  return sortEvaluatedOffers([...incomingOffers, ...staleCarryovers]);
+  return sortEvaluatedOffers([...normalized, ...staleCarryovers]);
 }
 
 /**
@@ -203,8 +291,9 @@ export function buildProductSummaryItem(
   offers: EvaluatedOfferInput[],
   previousBestSek: number | null
 ): ProductSummaryItem {
+  const normalized = offers.map(normalizeOffer);
   const verifiedAvailable = sortEvaluatedOffers(
-    offers.filter(
+    normalized.filter(
       (o) =>
         o.verificationStatus === 'verified_available' &&
         o.deliveryEligible !== 'no' &&
@@ -229,8 +318,8 @@ export function buildProductSummaryItem(
     matchedSize: best?.matchedSize || null,
     variantLabel: best?.variantLabel || best?.matchedSize || null,
     bestUrl: best?.url ?? null,
-    unverifiedCount: offers.filter((o) => o.verificationStatus === 'unverified').length,
-    staleCount: offers.filter((o) => o.verificationStatus === 'stale').length,
+    unverifiedCount: normalized.filter((o) => o.verificationStatus === 'unverified').length,
+    staleCount: normalized.filter((o) => o.verificationStatus === 'stale').length,
     failedCount: offers.filter((o) => o.verificationStatus === 'verification_failed').length,
     unavailableCount: offers.filter((o) => o.verificationStatus === 'verified_unavailable').length,
   };

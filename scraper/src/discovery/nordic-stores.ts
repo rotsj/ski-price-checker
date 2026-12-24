@@ -1,3 +1,4 @@
+import { assertPageAccessible } from '../access.js';
 import type { BrowserContext } from 'playwright';
 import { isDiscoveryCandidateRelevant } from '../domain/matcher.js';
 import type {
@@ -24,7 +25,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Intersport',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /intersport\.se$/i,
+    hostPattern: /(?:^|\.)intersport\.se$/i,
     buildSearchUrl: (q) => `https://www.intersport.se/sok?q=${q}`,
     productLinkPattern: /intersport\.se\/products\//i,
   },
@@ -32,15 +33,15 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Outnorth',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /outnorth\.(se|com)$/i,
-    buildSearchUrl: (q) => `https://www.outnorth.se/search?q=${q}`,
-    productLinkPattern: /outnorth\.se\/.+\/.+/i,
+    hostPattern: /(?:^|\.)outnorth\.(se|com)$/i,
+    buildSearchUrl: (q) => `https://www.outnorth.com/se/search?q=${q}`,
+    productLinkPattern: /outnorth\.(?:se\/|com\/se\/).+\/.+/i,
   },
   {
     name: 'Naturkompaniet',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /naturkompaniet\.se$/i,
+    hostPattern: /(?:^|\.)naturkompaniet\.se$/i,
     buildSearchUrl: (q) => `https://www.naturkompaniet.se/sok/?q=${q}`,
     productLinkPattern: /naturkompaniet\.se\/.+/i,
   },
@@ -48,7 +49,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'XXL',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /xxl\.se$/i,
+    hostPattern: /(?:^|\.)xxl\.se$/i,
     buildSearchUrl: (q) => `https://www.xxl.se/search?query=${q}`,
     productLinkPattern: /xxl\.se\/.+\/p\//i,
   },
@@ -56,7 +57,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Addnature',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /addnature\.se$/i,
+    hostPattern: /(?:^|\.)addnature\.se$/i,
     buildSearchUrl: (q) => `https://www.addnature.se/search?q=${q}`,
     productLinkPattern: /addnature\.se\/.+\.html/i,
   },
@@ -64,7 +65,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Skistore',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /skistore\.se$/i,
+    hostPattern: /(?:^|\.)skistore\.se$/i,
     buildSearchUrl: (q) => `https://skistore.se/search?q=${q}`,
     productLinkPattern: /skistore\.se\/products\//i,
   },
@@ -72,7 +73,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Bergfreunde',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /bergfreunde\.se$/i,
+    hostPattern: /(?:^|\.)bergfreunde\.se$/i,
     buildSearchUrl: (q) => `https://www.bergfreunde.se/search/?searchparam=${q}`,
     productLinkPattern: /bergfreunde\.se\/[a-z0-9-]+\//i,
   },
@@ -80,7 +81,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Stadium',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /stadium\.se$/i,
+    hostPattern: /(?:^|\.)stadium\.se$/i,
     buildSearchUrl: (q) => `https://www.stadium.se/search?SearchTerm=${q}`,
     productLinkPattern: /stadium\.se\/.+\.p\d+/i,
   },
@@ -88,7 +89,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Boozt',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /boozt\.com$/i,
+    hostPattern: /(?:^|\.)boozt\.com$/i,
     buildSearchUrl: (q) => `https://www.boozt.com/se/sv/search?q=${q}`,
     productLinkPattern: /boozt\.com\/se\/sv\/.+\/.+/i,
   },
@@ -96,7 +97,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Zalando',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /zalando\.se$/i,
+    hostPattern: /(?:^|\.)zalando\.se$/i,
     buildSearchUrl: (q) => `https://www.zalando.se/katalog/?q=${q}`,
     productLinkPattern: /zalando\.se\/.+\.html/i,
   },
@@ -104,15 +105,39 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'RevolutionRace',
     country: 'SE',
     currency: 'SEK',
-    hostPattern: /revolutionrace\.se$/i,
+    hostPattern: /(?:^|\.)revolutionrace\.se$/i,
     buildSearchUrl: (q) => `https://www.revolutionrace.se/search?q=${q}`,
     productLinkPattern: /revolutionrace\.se\/.+/i,
+  },
+  {
+    name: 'Sporthandlarn',
+    country: 'SE',
+    currency: 'SEK',
+    hostPattern: /(?:^|\.)sporthandlarn\.se$/i,
+    buildSearchUrl: (q) => `https://www.sporthandlarn.se/search?type=product&q=${q}`,
+    productLinkPattern: /sporthandlarn\.se\/products\//i,
+  },
+  {
+    name: 'Snowcountry',
+    country: 'EU',
+    currency: 'EUR',
+    hostPattern: /(?:^|\.)snowcountry\.eu$/i,
+    buildSearchUrl: (q) => `https://www.snowcountry.eu/catalogsearch/result/?q=${q}`,
+    productLinkPattern: /snowcountry\.eu\/.+\.html/i,
+  },
+  {
+    name: 'Sport Conrad',
+    country: 'EU',
+    currency: 'EUR',
+    hostPattern: /(?:^|\.)sport-conrad\.com$/i,
+    buildSearchUrl: (q) => `https://www.sport-conrad.com/en/search/?searchparam=${q}`,
+    productLinkPattern: /sport-conrad\.com\/en\/.+\.html/i,
   },
   {
     name: 'Fjellsport',
     country: 'NO',
     currency: 'NOK',
-    hostPattern: /fjellsport\.no$/i,
+    hostPattern: /(?:^|\.)fjellsport\.no$/i,
     buildSearchUrl: (q) => `https://www.fjellsport.no/sok?q=${q}`,
     productLinkPattern: /fjellsport\.no\/.+/i,
   },
@@ -120,7 +145,7 @@ export const NORDIC_STORE_CONFIGS: NordicStoreConfig[] = [
     name: 'Anton Sport',
     country: 'NO',
     currency: 'NOK',
-    hostPattern: /antonsport\.no$/i,
+    hostPattern: /(?:^|\.)antonsport\.no$/i,
     buildSearchUrl: (q) => `https://www.antonsport.no/sok?q=${q}`,
     productLinkPattern: /antonsport\.no\/.+/i,
   },
@@ -164,9 +189,7 @@ export function createNordicStoreDiscoverySource(cfg: NordicStoreConfig): Discov
             waitUntil: 'domcontentloaded',
             timeout: budget.navigationTimeoutMs,
           });
-          if (response && response.status() >= 400) {
-            throw new Error(`${cfg.name} search returned HTTP ${response.status()}`);
-          }
+          await assertPageAccessible(page, response, cfg.name + ' search');
 
           for (const sel of [
             'button:has-text("Acceptera alla")',
@@ -196,6 +219,7 @@ export function createNordicStoreDiscoverySource(cfg: NordicStoreConfig): Discov
             for (const a of Array.from(root.querySelectorAll('a[href]'))) {
               if (a.closest('header, nav, footer')) continue;
               const href = (a as HTMLAnchorElement).href;
+              if (typeof href !== 'string' || !href.startsWith('https://')) continue;
               if (!href || seen.has(href) || !regex.test(href)) continue;
               const cardText =
                 a.closest('article, li, [class*="product" i], [class*="card" i]')?.textContent || '';
@@ -221,7 +245,9 @@ export function createNordicStoreDiscoverySource(cfg: NordicStoreConfig): Discov
             if (candidates.length >= perStoreLimit) break;
             if (seenUrls.has(item.href)) continue;
 
-            const rel = isDiscoveryCandidateRelevant(item.text, spec);
+            const url = new URL(item.href);
+            if (url.protocol !== 'https:' || !cfg.hostPattern.test(url.hostname)) continue;
+            const rel = isDiscoveryCandidateRelevant(item.text, spec, query);
             if (!rel.relevant) {
               rejections.push({
                 url: item.href,

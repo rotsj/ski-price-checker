@@ -15,24 +15,29 @@ on:
         required: false
         default: 'manual'
 
+permissions:
+  contents: read
+
 jobs:
   scrape-prices:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: scraper/package-lock.json
 
       - name: Install scraper dependencies
         working-directory: scraper
-        run: npm install
+        run: npm ci
 
       - name: Install Playwright Chromium
         working-directory: scraper
@@ -43,6 +48,7 @@ jobs:
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           SCRAPER_API_SECRET: ${{ secrets.SCRAPER_API_SECRET }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           RUN_ID: ${{ github.event.inputs.run_id }}
           TRIGGER_SOURCE: ${{ github.event.inputs.trigger_source || 'cron' }}
         run: npm run scrape

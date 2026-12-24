@@ -29,6 +29,8 @@ export const DEFAULT_DISCOVERY_BUDGET: DiscoveryBudget = {
 export interface DiscoverySourceOutput {
   candidates: DiscoveryCandidate[];
   queriesRun: string[];
+  /** A later page failed after a successful search. Keep the earlier evidence. */
+  errorMessage?: string;
   rejections: CandidateRejectionRecord[];
 }
 

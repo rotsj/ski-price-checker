@@ -493,7 +493,7 @@ export function renderDashboardHtml(title: string): string {
     <header class="topbar">
       <div>
         <h1>${safeTitle}</h1>
-        <p class="muted" style="margin: 0.15rem 0 0;">Nordic Discovery &amp; Retailer-Level Variant Verification • SEK</p>
+        <p class="muted" style="margin: 0.15rem 0 0;">European retailers • Delivery to Sweden • SEK</p>
       </div>
       <div class="actions">
         <button type="button" id="add-btn" class="primary">+ Add Product</button>
@@ -656,6 +656,28 @@ export function renderDashboardHtml(title: string): string {
       return div.innerHTML;
     }
 
+    function storeLink(offer, includeCountry = false) {
+      const label = offer.store_name + (includeCountry ? ' (' + offer.store_country + ')' : '');
+      try {
+        const url = new URL(offer.url);
+        if (url.protocol !== 'https:' || url.username || url.password) return esc(label);
+        const link = document.createElement('a');
+        link.href = url.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = label;
+        return link.outerHTML;
+      } catch {
+        return esc(label);
+      }
+    }
+
+    function deliveryNote(offer) {
+      if (offer.delivery_eligible === 'yes') return 'Ships to Sweden';
+      if (offer.delivery_eligible === 'no') return 'Does not ship to Sweden';
+      return 'Delivery to Sweden unconfirmed';
+    }
+
     function formatPriceSummary(offer) {
       if (!offer) return '';
       const priceSek = offer.price_sek != null ? Math.round(offer.price_sek) : null;
@@ -800,27 +822,20 @@ export function renderDashboardHtml(title: string): string {
                 ? '<div class="muted">Confirmed total (incl. ' + Math.round(best.shipping_sek) + ' SEK ship)</div>'
                 : ''));
 
-          const isPrisjaktOnly = best.source === 'prisjakt' && best.matched_size === 'Any';
-          const statusPill = isPrisjaktOnly
-            ? ' <span class="badge">Prisjakt</span>'
-            : ' <span class="badge good">Verified</span>';
-          const subtitle = isPrisjaktOnly
-            ? esc(best.product_title || best.variant_label || '')
-            : esc(best.variant_label || ('Size ' + best.matched_size));
+          const statusPill = ' <span class="badge good">Verified</span>';
+          const subtitle = esc(best.variant_label || ('Size ' + best.matched_size));
 
           priceHtml = '<span class="' + badgeClass + '">' + (total != null ? total + ' SEK' : '—') + '</span>' +
             statusPill + delta +
             '<div class="muted">' + subtitle + '</div>' +
             shipNote;
-          storeHtml = '<a href="' + esc(best.url) + '" target="_blank" rel="noopener noreferrer">' +
-            esc(best.store_name) + ' (' + esc(best.store_country) + ')</a>';
+          storeHtml = storeLink(best, true) + '<div class="muted">' + deliveryNote(best) + '</div>';
         } else if (stale) {
           const eff = stale.confirmed_total_sek ?? stale.price_sek ?? stale.total_sek;
           priceHtml = '<span class="badge warn">Stale</span> ' +
             (eff != null ? '<strong>' + Math.round(eff) + ' SEK</strong>' : '') +
             '<div class="muted">Last verified: ' + esc(stale.verified_at || stale.checked_at) + '</div>';
-          storeHtml = '<a href="' + esc(stale.url) + '" target="_blank" rel="noopener noreferrer">' +
-            esc(stale.store_name) + '</a> <div class="muted">' + esc(stale.stale_reason || 'Refresh failed') + '</div>';
+          storeHtml = storeLink(stale) + '<div class="muted">' + esc(stale.stale_reason || 'Refresh failed') + '</div>';
         }
 
         const statusBadges = [];
@@ -968,34 +983,31 @@ export function renderDashboardHtml(title: string): string {
 
         let htmlSections = '';
         htmlSections += renderOfferGroup('Verified Available Offers', 'good', 'Verified', verified, (o) =>
-          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer"><strong>' +
-          esc(o.store_name) + '</strong> (' + esc(o.store_country) + ')</a> — ' + formatPriceSummary(o) + '</div>' +
-          '<div class="muted">' + esc(o.variant_label || o.matched_size) +
+          '<li><div><strong>' + storeLink(o, true) + '</strong> — ' + formatPriceSummary(o) + '</div>' +
+          '<div class="muted">' + esc(o.variant_label || o.matched_size) + ' • ' + deliveryNote(o) +
           (o.verified_at ? ' • Verified ' + esc(o.verified_at) : '') + '</div></li>'
         );
 
         htmlSections += renderOfferGroup('Previously Verified (Stale)', 'warn', 'Stale', stale, (o) =>
-          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
-          esc(o.store_name) + '</a> — ' + formatPriceSummary(o) + '</div>' +
+          '<li><div>' + storeLink(o) + ' — ' + formatPriceSummary(o) + '</div>' +
           '<div class="muted">Last verified: ' + esc(o.verified_at || 'unknown') +
           (o.stale_reason ? ' • ' + esc(o.stale_reason) : '') + '</div></li>'
         );
 
         htmlSections += renderOfferGroup('Unverified Candidates', '', 'Unverified', unverified, (o) =>
-          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
-          esc(o.store_name) + '</a> — ' + esc(o.product_title) + '</div>' +
+          '<li><div>' + storeLink(o, true) + ' — ' + esc(o.product_title) + '</div>' +
+          '<div class="muted">' + (o.price_sek != null ? formatPriceSummary(o) + ' • ' : '') +
+          deliveryNote(o) + '</div>' +
           '<div class="muted">' + esc(parseReasons(o.reasons_json).join('; ') || 'Requires further verification') + '</div></li>'
         );
 
         htmlSections += renderOfferGroup('Unavailable Variants', 'warn', 'Out of stock', unavailable, (o) =>
-          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
-          esc(o.store_name) + '</a> — ' + esc(o.variant_label || o.matched_size) + '</div>' +
+          '<li><div>' + storeLink(o) + ' — ' + esc(o.variant_label || o.matched_size) + '</div>' +
           '<div class="muted">' + esc(parseReasons(o.reasons_json).join('; ')) + '</div></li>'
         );
 
         htmlSections += renderOfferGroup('Failed Verification Attempts', 'danger', 'Failed', failed, (o) =>
-          '<li><div><a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">' +
-          esc(o.store_name) + '</a></div>' +
+          '<li><div>' + storeLink(o) + '</div>' +
           '<div class="muted" style="color:var(--danger);">' + esc(o.error_message || 'Extraction failed') + '</div></li>'
         );
 

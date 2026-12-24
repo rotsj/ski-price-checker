@@ -10,42 +10,9 @@ import { findNordicStoreByHostname } from '../discovery/nordic-stores.js';
 
 export type RedirectResolverFn = (rawUrl: string) => Promise<string>;
 
-export async function defaultHttpRedirectResolver(rawUrl: string): Promise<string> {
-  const unwrapped = unwrapRedirectUrlSync(rawUrl);
-  if (!isAggregatorRedirectUrl(unwrapped)) {
-    return unwrapped;
-  }
-
-  // Raw Node fetch() against Prisjakt /go-to-shop/ returns HTTP 403 (cf-mitigated: challenge),
-  // whereas Playwright resolves the redirect cleanly using the browser session.
-  try {
-    const parsed = new URL(unwrapped);
-    if (parsed.hostname.toLowerCase().includes('prisjakt.nu')) {
-      return unwrapped;
-    }
-  } catch {
-    return unwrapped;
-  }
-
-  try {
-    const res = await fetch(unwrapped, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(10000),
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml',
-      },
-    });
-    if (res.url && !isAggregatorRedirectUrl(res.url)) {
-      return res.url;
-    }
-    return res.url || unwrapped;
-  } catch {
-    // Keep original redirect URL so Playwright retailer extraction can still attempt navigation
-    return unwrapped;
-  }
+// Do not request opaque affiliate links. Only decode explicit destination URLs.
+export async function defaultRedirectResolver(rawUrl: string): Promise<string> {
+  return unwrapRedirectUrlSync(rawUrl);
 }
 
 function mergeProvenanceLists(
@@ -76,7 +43,7 @@ function mergeProvenanceLists(
  */
 export async function resolveAndDeduplicateCandidates(
   candidates: DiscoveryCandidate[],
-  resolveRedirect: RedirectResolverFn = defaultHttpRedirectResolver
+  resolveRedirect: RedirectResolverFn = defaultRedirectResolver
 ): Promise<DiscoveryCandidate[]> {
   const resolvedList: DiscoveryCandidate[] = [];
 

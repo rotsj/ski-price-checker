@@ -3,7 +3,8 @@ import { fetchExchangeRates } from './currency.js';
 import type { EvaluatedOffer, PipelineRunStatus, ProductRunDiagnostics } from './domain/models.js';
 import type { WatchlistProduct } from './domain/spec.js';
 import { PipelineLogger } from './pipeline/logger.js';
-import { runPrisjaktOnlyPipeline } from './pipeline/prisjakt-only.js';
+import { runPriceCheckPipeline } from './pipeline/runner.js';
+import { scheduledSources } from './discovery/sources.js';
 
 const WORKER_URL = (process.env.WORKER_URL || '').replace(/\/+$/, '');
 const SCRAPER_API_SECRET = process.env.SCRAPER_API_SECRET || '';
@@ -69,44 +70,36 @@ async function main(): Promise<void> {
   const rates = await fetchExchangeRates();
   logger.info('exchange_rates_loaded', { rates });
 
-  const browser = await chromium.launch({
-    headless: true,
-    executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,
-    args: ['--disable-blink-features=AutomationControlled'],
-  });
-  const context = await browser.newContext({
-    locale: 'sv-SE',
-    timezoneId: 'Europe/Stockholm',
-    userAgent:
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  });
-
+  let browser;
+  let result;
   try {
-    const result = await runPrisjaktOnlyPipeline(context, products, rates, {
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,
+    });
+    const context = await browser.newContext({
+      locale: 'sv-SE',
+      timezoneId: 'Europe/Stockholm',
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+    });
+    result = await runPriceCheckPipeline(context, products, rates, {
+      discoverySources: scheduledSources(process.env.SERPER_API_KEY),
+      followMerchantHints: true,
       budget: {
         maxQueriesPerSource: 1,
         maxScrollSteps: 2,
         maxListingsPerQuery: 3,
         maxOffersPerListing: 15,
-        maxCandidatesPerSource: 25,
+        maxCandidatesPerSource: 15,
+        navigationTimeoutMs: 12000,
         rateLimitMs: 1800,
       },
-      interProductDelayMs: 3000,
+      maxRetailerPagesPerProduct: 14,
+      maxRunMs: 17 * 60 * 1000,
+      maxRetries: 0,
+      hostRateLimitMs: 1500,
       logger,
-    });
-
-    await postResults({
-      runId: RUN_ID,
-      triggerSource: TRIGGER_SOURCE,
-      status: result.status,
-      errorMessage: result.errorMessage,
-      evaluatedOffers: result.offers,
-      diagnostics: result.diagnostics,
-    });
-
-    logger.info('results_posted', {
-      status: result.status,
-      totalEvaluated: result.offers.length,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -120,8 +113,19 @@ async function main(): Promise<void> {
     });
     throw err;
   } finally {
-    await browser.close();
+    await browser?.close();
   }
+
+  // Never send a second, empty run if an acknowledgement is lost.
+  await postResults({
+    runId: RUN_ID,
+    triggerSource: TRIGGER_SOURCE,
+    status: result.status,
+    errorMessage: result.errorMessage,
+    evaluatedOffers: result.offers,
+    diagnostics: result.diagnostics,
+  });
+  if (result.status === 'failed') process.exitCode = 1;
 }
 
 main().catch((err) => {

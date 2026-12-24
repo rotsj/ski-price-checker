@@ -1,5 +1,5 @@
 import { assertPageAccessible } from '../access.js';
-import type { BrowserContext } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
 import { isDiscoveryCandidateRelevant } from '../domain/matcher.js';
 import type {
   CandidateRejectionRecord,
@@ -156,6 +156,38 @@ export function findNordicStoreByHostname(hostname: string): NordicStoreConfig |
   return NORDIC_STORE_CONFIGS.find((cfg) => cfg.hostPattern.test(clean));
 }
 
+// A store may change its search route. On 404, use the public GET form
+// advertised by its own storefront. Never fall back after an access block.
+async function searchStore(page: Page, cfg: NordicStoreConfig, query: string, timeout: number) {
+  const navigate = (url: string) => page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+  let searchUrl = cfg.buildSearchUrl(encodeURIComponent(query));
+  let response = await navigate(searchUrl);
+  const label = cfg.name + ' search';
+  if (response?.status() === 404 && !response.headers()['cf-mitigated']) {
+    const home = new URL('/', searchUrl);
+    await assertPageAccessible(page, await navigate(home.href), cfg.name + ' storefront');
+    const form = await page.evaluate(() => {
+      for (const element of document.forms) {
+        if (element.method !== 'get') continue;
+        const field = element.querySelector<HTMLInputElement>(
+          'input[type="search"][name], input[name="q"], input[name="searchparam"], input[name="query"]'
+        );
+        if (field?.name) return { action: element.action, name: field.name };
+      }
+    });
+    if (form) {
+      const route = new URL(form.action);
+      route.searchParams.set(form.name, query);
+      if (route.origin === home.origin && route.href !== new URL(searchUrl).href) {
+        searchUrl = route.href;
+        response = await navigate(searchUrl);
+      }
+    }
+  }
+  await assertPageAccessible(page, response, label);
+  return searchUrl;
+}
+
 export function createNordicStoreDiscoverySource(cfg: NordicStoreConfig): DiscoverySource {
   return {
     name: cfg.name,
@@ -184,12 +216,7 @@ export function createNordicStoreDiscoverySource(cfg: NordicStoreConfig): Discov
           if (candidates.length >= perStoreLimit) break;
           queriesRun.push(query);
 
-          const searchUrl = cfg.buildSearchUrl(encodeURIComponent(query));
-          const response = await page.goto(searchUrl, {
-            waitUntil: 'domcontentloaded',
-            timeout: budget.navigationTimeoutMs,
-          });
-          await assertPageAccessible(page, response, cfg.name + ' search');
+          const searchUrl = await searchStore(page, cfg, query, budget.navigationTimeoutMs);
 
           for (const sel of [
             'button:has-text("Acceptera alla")',

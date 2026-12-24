@@ -171,3 +171,35 @@ test('A redirect back to a comparison site cannot supply a product price or trig
   assert.equal(result.offers[0].verificationStatus, 'verification_failed');
   assert.match(result.offers[0].errorMessage!, /redirect destination/);
 });
+
+test('A missing search route uses the store GET form but a 403 stops immediately', async (t) => {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const home = 'https://www.bergfreunde.se/';
+  const missing = home + 'search/?searchparam=K2%20Phase%20MIPS';
+  const replacement = home + 's/?q=K2+Phase+MIPS';
+  const shop = findNordicStoreByHostname('www.bergfreunde.se')!;
+  const requests: string[] = [];
+  let status = 404;
+  await context.route('**/*', (route) => {
+    const url = route.request().url();
+    requests.push(url);
+    if (url === missing) return route.fulfill({ status, contentType: 'text/html', body: 'Search unavailable' });
+    if (url === home) return route.fulfill({ contentType: 'text/html',
+      body: '<form action="/s/"><input type="search" name="q"></form>' });
+    if (url === replacement) return route.fulfill({ contentType: 'text/html',
+      body: '<main><a href="/helmets-k2-phase/">K2 Phase MIPS</a></main>' });
+    return route.abort();
+  });
+  const run = () => runPriceCheckPipeline(context, [product], { SEK: 1, NOK: 1, DKK: 1.5, EUR: 11 }, {
+    discoverySources: [createNordicStoreDiscoverySource(shop)],
+    budget: { maxQueriesPerSource: 1 }, maxRetries: 0, maxRetailerPagesPerProduct: 0,
+    logger: new PipelineLogger({ silent: true }),
+  });
+  assert.equal((await run()).diagnostics[0].totalCandidatesDiscovered, 1);
+  assert.deepEqual(requests, [missing, home, replacement]);
+  requests.length = 0;
+  status = 403;
+  assert.equal((await run()).status, 'failed');
+  assert.deepEqual(requests, [missing]);
+});

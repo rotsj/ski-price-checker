@@ -211,6 +211,13 @@ test('canonicalizeUrl strips tracking parameters while preserving variant query 
   );
 });
 
+test('Shopify search sessions do not change variant identity', () => {
+  const product = 'https://skistore.se/products/flight-deck-l';
+  const tracked = product + '?_pos=2&_sid=bd20f8276&_ss=r&variant=111';
+  assert.equal(canonicalizeUrl(tracked), product + '?variant=111');
+  assert.notEqual(canonicalizeUrl(tracked), product + '?variant=222');
+});
+
 test('resolveAndDeduplicateCandidates merges duplicate discovery paths while keeping all provenance', async () => {
   const mockResolver = async (rawUrl: string) => {
     if (rawUrl.includes('prisjakt.nu/go-to-shop/555')) {

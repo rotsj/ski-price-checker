@@ -664,10 +664,10 @@ test('Scenario 16 (live-captured Sporthandlarn fixture): Prisjakt M card discove
         },
       ]),
     ],
-    resolveRedirect: async (u) => u,
-    extractRetailer: async () => [
+    resolveRedirect: async () => 'https://www.sporthandlarn.se/products/phase-mips-black?variant=52916852195670',
+    extractRetailer: async (candidate) => [
       extractProductFromHtml(
-        'https://www.sporthandlarn.se/products/phase-mips-black?variant=52916852195670',
+        candidate.resolvedUrl!,
         sporthandlarnHtml,
         { storeName: 'Prisjakt Direct Merchant' }
       ),

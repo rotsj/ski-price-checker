@@ -20,6 +20,12 @@ const TRACKING_PARAMS = new Set([
   'awc',
   'ep',
   'srsltid',
+  // Shopify search and recommendation attribution changes between visits.
+  '_pos',
+  '_sid',
+  '_ss',
+  '_psq',
+  '_v',
 ]);
 
 /**

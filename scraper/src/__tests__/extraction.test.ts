@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractProductFromHtml, selectRelevantSiblingLinks } from '../extraction/extractor.js';
 import { extractShippingFromText } from '../extraction/shipping.js';
+import { verifyExtractedProduct } from '../pipeline/verify.js';
 import type { ProductSpecification } from '../domain/spec.js';
 
 test('JSON-LD ProductGroup extracts variant-specific prices, availability, and shipping', () => {
@@ -58,8 +59,10 @@ test('JSON-LD ProductGroup extracts variant-specific prices, availability, and s
   assert.equal(variantM?.priceOriginal, 1299);
   assert.equal(variantL?.priceOriginal, 1599);
   assert.equal(variantL?.availability, 'in_stock');
-  assert.equal(extracted.shipping.status, 'confirmed');
-  assert.equal(extracted.shipping.amountOriginal, 49);
+  assert.equal(variantM?.shipping?.status, 'confirmed');
+  assert.equal(variantM?.shipping?.amountOriginal, 49);
+  assert.equal(variantL?.shipping, undefined);
+  assert.equal(extracted.shipping.status, 'unknown', 'M shipping must not propagate to L');
 });
 
 test('JSON-LD missing availability is treated as unknown, NEVER in_stock', () => {
@@ -210,4 +213,173 @@ test('extractShippingFromText distinguishes confirmed shipping, free shipping, n
 
   const noDelivery = extractShippingFromText('Levererar endast inom Norge', 'NOK', 'SE', 1499);
   assert.equal(noDelivery.deliveryEligible, 'no');
+});
+
+function verifyRetailerPage(url: string, html: string) {
+  const product = extractProductFromHtml(url, html, { storeCountry: 'SE' });
+  return verifyExtractedProduct(
+    {
+      productId: 99,
+      candidateKey: 'fixture',
+      rawUrl: url,
+      titleHint: '',
+      provenance: [],
+    },
+    product,
+    { brand: 'Oakley', model: 'Flight Deck', required: { size: 'L' }, destinationCountry: 'SE' },
+    { SEK: 1, EUR: 11, DKK: 1.5, NOK: 0.98 }
+  ).offers[0];
+}
+
+function productHtml(offer: Record<string, unknown>, text = '') {
+  return '<script type="application/ld+json">' + JSON.stringify({
+    '@type': 'Product',
+    name: 'Oakley Flight Deck L',
+    size: 'L',
+    offers: { '@type': 'Offer', price: 99, availability: 'InStock', ...offer },
+  }) + '</script><p>' + text + '</p>';
+}
+
+test('European retailer verifies Sweden delivery, converts both prices, and resolves a relative product URL', () => {
+  const offer = verifyRetailerPage('https://retailer.de/shop/flight', productHtml({
+    priceCurrency: 'EUR',
+    url: '?size=L',
+    shippingDetails: [
+      { shippingDestination: { addressCountry: 'DE' }, shippingRate: { value: 0, currency: 'EUR' } },
+      { shippingDestination: { addressCountry: ['FI', 'SE'] }, shippingRate: { value: 5.5, currency: 'EUR' } },
+    ],
+  }));
+  assert.equal(offer.storeCountry, 'EU', 'a search hint cannot override the final storefront');
+  assert.equal(offer.verificationStatus, 'verified_available');
+  assert.equal(offer.deliveryEligible, 'yes');
+  assert.equal(offer.priceSek, 1089);
+  assert.equal(offer.confirmedTotalSek, 1149.5);
+  assert.equal(offer.url, 'https://retailer.de/shop/flight?size=L');
+});
+
+test('Generic rates, domestic-only shipping and explicit exclusions do not qualify foreign offers', () => {
+  for (const [shippingDetails, text] of [
+    [undefined, 'Free shipping'],
+    [{ shippingRate: { value: 0, currency: 'EUR' } }, ''],
+    [{ shippingDestination: { addressCountry: 'DE' } }, 'Free shipping'],
+    [{ shippingDestination: { addressCountry: 'SE' }, doesNotShip: true }, 'Free shipping'],
+    [{ shippingDestination: { addressCountry: 'SE' } }, 'We do not ship to Sweden.'],
+    [undefined, 'No shipping to Sweden'],
+    [undefined, 'Do you ship to Sweden?'],
+  ] as const) {
+    const offer = verifyRetailerPage('https://shop.de/p/1', productHtml({
+      priceCurrency: 'EUR', shippingDetails,
+    }, text));
+    assert.equal(offer.verificationStatus, 'unverified');
+    assert.equal(offer.inStock, false);
+    assert.equal(offer.confirmedTotalSek, null);
+  }
+});
+
+test('Delivery denials before and after the destination override positive shipping metadata', () => {
+  for (const text of [
+    'We do not currently ship to Sweden.',
+    'Shipping to Sweden is not supported.',
+    'We are unable to ship to Sweden.',
+    'We do not offer delivery to Sweden.',
+    'Leverans till Sverige erbjuds inte.',
+    'Vi kan inte leverera till Sverige.',
+  ]) {
+    const offer = verifyRetailerPage('https://shop.eu/p/1', productHtml({
+      priceCurrency: 'EUR',
+      shippingDetails: { shippingDestination: { addressCountry: 'SE' } },
+    }, text));
+    assert.equal(offer.deliveryEligible, 'no', text);
+    assert.equal(offer.verificationStatus, 'unverified', text);
+  }
+});
+
+test('A recommended product cannot supply a cheaper price under the main product title', () => {
+  const main = productHtml({ priceCurrency: 'SEK', price: 1400, url: '/flight-deck' });
+  const recommendation = productHtml({ priceCurrency: 'SEK', price: 79, url: '/socks' })
+    .replace('Oakley Flight Deck L', 'Generic Socks L');
+  const extracted = extractProductFromHtml('https://shop.se/flight-deck', main + recommendation);
+  assert.equal(extracted.variants.length, 1);
+  assert.equal(extracted.variants[0].priceOriginal, 1400);
+  assert.equal(extracted.variants[0].url, 'https://shop.se/flight-deck');
+});
+
+test('English and Swedish delivery confirmation permits cross-border items without inventing a shipping cost', () => {
+  for (const text of [
+    'We ship to Sweden',
+    'Leverans till Sverige',
+    'Shipping to Sweden. Free shipping in Germany.',
+    'We deliver to Sweden but not Norway.',
+    'Shipping to Sweden, no extra duties.',
+  ]) {
+    const offer = verifyRetailerPage('https://shop.eu/p/1', productHtml({ priceCurrency: 'EUR' }, text));
+    assert.equal(offer.verificationStatus, 'verified_available');
+    assert.equal(offer.deliveryEligible, 'yes');
+    assert.equal(offer.shippingStatus, 'unknown');
+    assert.equal(offer.confirmedTotalSek, null);
+  }
+});
+
+test('Destination-specific text shipping rates are converted with the item price', () => {
+  const offer = verifyRetailerPage('https://shop.eu/p/1',
+    productHtml({ priceCurrency: 'EUR' }, 'Shipping to Sweden: €9.90'));
+  assert.equal(offer.deliveryEligible, 'yes');
+  assert.equal(offer.shippingSek, 108.9);
+  assert.equal(offer.confirmedTotalSek, 1197.9);
+});
+
+test('Swedish storefronts cannot override explicit non-delivery or unsupported currencies', () => {
+  const url = 'https://shop.se/p/1';
+  const excluded = verifyRetailerPage(url, productHtml({ priceCurrency: 'SEK' }, 'Vi levererar inte till Sverige'));
+  assert.equal(excluded.deliveryEligible, 'no');
+  assert.equal(excluded.verificationStatus, 'unverified');
+  assert.equal(verifyRetailerPage(url, productHtml({ priceCurrency: 'EUR' })).verificationStatus, 'unverified');
+  for (const priceCurrency of ['USD', 'GBP', 'PLN']) {
+    const unknown = verifyRetailerPage(url, productHtml({ priceCurrency }, 'We ship to Sweden'));
+    assert.equal(unknown.verificationStatus, 'unverified');
+    assert.equal(unknown.priceSek, null);
+  }
+});
+
+test('Unknown stores must specify currency even with explicit shipping to Sweden', () => {
+  const url = 'https://shop.eu/p/1';
+  for (const html of [
+    productHtml({}, 'We ship to Sweden'),
+    '<h1>Oakley Flight Deck L</h1><p class="product-price">99.00</p>In stock. We ship to Sweden',
+    '<script type="application/json" data-product-json>{"title":"Oakley Flight Deck L","variants":[{"price":9900,"available":true}]}</script>We ship to Sweden',
+  ]) {
+    const offer = verifyRetailerPage(url, html);
+    assert.equal(offer.verificationStatus, 'unverified');
+    assert.equal(offer.priceSek, null);
+  }
+});
+
+test('Shopify EUR minor units below 10000 use the advertised currency and convert correctly', () => {
+  const html = '<script type="application/json" data-product-json>' + JSON.stringify({
+    title: 'Oakley Flight Deck L',
+    currency: 'EUR',
+    variants: [{ price: 9900, available: true }],
+  }) + '</script>Ships to Sweden';
+  const offer = verifyRetailerPage('https://shop.eu/p/1', html);
+  assert.equal(offer.priceOriginal, 99);
+  assert.equal(offer.priceSek, 1089);
+  assert.equal(offer.verificationStatus, 'verified_available');
+});
+
+test('An international retailer may assume local delivery only for its configured Swedish storefront', () => {
+  const html = productHtml({ priceCurrency: 'SEK' });
+  assert.equal(verifyRetailerPage('https://www.boozt.com/se/sv/oakley/flight', html).verificationStatus,
+    'verified_available');
+  assert.equal(verifyRetailerPage('https://www.boozt.com/dk/da/oakley/flight', html).verificationStatus,
+    'unverified');
+});
+
+test('Variant and sibling links stay on the original retailer and exclude unsafe schemes or credentials', () => {
+  const url = 'https://retailer.se/product';
+  for (const href of ['javascript:alert(1)', '//elsewhere.se/p/1', 'https://user@retailer.se/p/1']) {
+    const result = extractProductFromHtml(url, productHtml({ url: href, priceCurrency: 'SEK' }) +
+      '<a data-size="L" href="' + href + '">L</a>');
+    assert.equal(result.variants.length, 0);
+    assert.equal(result.siblingLinks.length, 0);
+  }
 });

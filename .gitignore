@@ -1,2 +1,4 @@
 worker/node_modules/
 scraper/node_modules/
+
+.local-d1/

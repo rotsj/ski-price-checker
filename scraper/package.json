@@ -6,7 +6,8 @@
   "scripts": {
     "scrape": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/__tests__/matcher.test.ts src/__tests__/extraction.test.ts src/__tests__/prisjakt-discovery.test.ts src/__tests__/pipeline.test.ts",
+    "test": "tsx --test src/__tests__/matcher.test.ts src/__tests__/extraction.test.ts src/__tests__/prisjakt-discovery.test.ts src/__tests__/pipeline.test.ts src/__tests__/sources.test.ts",
+    "test:browser": "tsx --test src/__tests__/browser.test.ts",
     "test:live": "RUN_LIVE_TESTS=1 tsx --test src/__tests__/live-integration.test.ts"
   },
   "dependencies": {

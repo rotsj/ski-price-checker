@@ -130,7 +130,9 @@ export function verifyExtractedProduct(
 
     anyNonMismatchOnPage = true;
 
-    const variantShipping = variant.shipping || extracted.shipping;
+    const variantShipping = extracted.shipping.deliveryEligible === 'no'
+      ? extracted.shipping
+      : variant.shipping ?? extracted.shipping;
     const pricing = computeOfferPricing(
       variant.priceOriginal,
       variant.currency,
@@ -151,6 +153,9 @@ export function verifyExtractedProduct(
 
     let verificationStatus: VerificationStatus;
     const reasons: string[] = [];
+    const destination = spec.destinationCountry ?? 'SE';
+    const domestic = extracted.storeCountry === destination &&
+      (destination !== 'SE' || variant.currency === 'SEK');
 
     if (match.overallStatus === 'unknown') {
       verificationStatus = 'unverified';
@@ -164,6 +169,12 @@ export function verifyExtractedProduct(
           : 'Retailer reports variant unavailable'
       );
       counts.verifiedUnavailable++;
+    } else if (pricing.deliveryEligible === 'no' || (!domestic && pricing.deliveryEligible !== 'yes')) {
+      verificationStatus = 'unverified';
+      reasons.push(pricing.deliveryEligible === 'no'
+        ? 'Retailer excludes delivery to ' + destination
+        : 'No confirmation of delivery to ' + destination);
+      counts.unverified++;
     } else if (variant.availability === 'in_stock' && pricing.priceSek !== null) {
       verificationStatus = 'verified_available';
       reasons.push(

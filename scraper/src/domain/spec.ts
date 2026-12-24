@@ -36,6 +36,7 @@ export interface WatchlistProduct {
   sizes: string[];
   negativeKeywords: string;
   targetPriceSek: number | null;
+  retailerUrls?: string[];
   spec?: ProductSpecification | null;
 }
 

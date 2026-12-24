@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { fetchExchangeRates } from '../currency.js';
-import { prisjaktDiscoverySource } from '../discovery/prisjakt.js';
+import { scheduledSources } from '../discovery/sources.js';
 import type { WatchlistProduct } from '../domain/spec.js';
 import { PipelineLogger } from '../pipeline/logger.js';
 import { runPriceCheckPipeline } from '../pipeline/runner.js';
@@ -47,7 +47,7 @@ test(
     };
 
     const rates = await fetchExchangeRates();
-    const browser = await chromium.launch({ headless: true });
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined });
     const context = await browser.newContext({
       locale: 'sv-SE',
       timezoneId: 'Europe/Stockholm',
@@ -56,7 +56,7 @@ test(
     try {
       const logger = new PipelineLogger();
       const result = await runPriceCheckPipeline(context, [product], rates, {
-        discoverySources: [prisjaktDiscoverySource],
+        discoverySources: scheduledSources(process.env.SERPER_API_KEY),
         budget: {
           maxQueriesPerSource: 1,
           maxScrollSteps: 3,
@@ -65,12 +65,15 @@ test(
           maxCandidatesPerSource: 10,
         },
         maxRetailerPagesPerProduct: 6,
-        maxRetries: 1,
+        maxRetries: 0,
         logger,
       });
 
       assert.ok(result.diagnostics.length === 1);
-      assert.ok(['completed', 'partial_failure', 'failed'].includes(result.status));
+      assert.notEqual(result.status, 'failed', result.errorMessage);
+      const diagnostics = result.diagnostics[0];
+      assert.ok(diagnostics.retailerPagesAttempted > diagnostics.retailerPagesFailed,
+        'No retailer product page could be checked. Inspect source diagnostics.');
       console.log('Live validation summary:', JSON.stringify(result.diagnostics[0], null, 2));
     } finally {
       await browser.close();

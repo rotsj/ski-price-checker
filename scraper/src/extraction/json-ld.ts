@@ -1,3 +1,4 @@
+import { parseCurrency } from '../currency.js';
 import type {
   AvailabilityState,
   CountryCode,
@@ -54,14 +55,6 @@ export function parseSchemaAvailability(raw: unknown): {
   }
 
   return { state: 'unknown', evidence: text };
-}
-
-function parseCurrency(raw: unknown, fallback: CurrencyCode): CurrencyCode {
-  const upper = String(raw || '').toUpperCase().trim();
-  if (upper === 'SEK' || upper === 'NOK' || upper === 'DKK' || upper === 'EUR') {
-    return upper;
-  }
-  return fallback;
 }
 
 function extractOfferPrice(offer: Record<string, unknown>): number | null {
@@ -122,12 +115,11 @@ function getTypes(obj: Record<string, unknown>): string[] {
 
 function extractProductNodeVariants(
   node: Record<string, unknown>,
-  defaultCurrency: CurrencyCode,
+  defaultCurrency: CurrencyCode | null,
   destinationCountry: CountryCode,
   inheritedAttrs: Record<string, string | undefined>
 ): {
   variants: ExtractedVariant[];
-  shipping?: ShippingInfo;
   skus: string[];
   mpns: string[];
   gtins: string[];
@@ -157,7 +149,6 @@ function extractProductNodeVariants(
   const nodeTitle = extractStringField(node, 'name');
   const nodeUrl = extractStringField(node, 'url');
   const variants: ExtractedVariant[] = [];
-  let shipping: ShippingInfo | undefined;
 
   const rawOffers = node.offers;
   const offerList: Array<Record<string, unknown>> = [];
@@ -194,7 +185,7 @@ function extractProductNodeVariants(
         availability: 'unknown',
       });
     }
-    return { variants, shipping, skus, mpns, gtins };
+    return { variants, skus, mpns, gtins };
   }
 
   for (const offer of offerList) {
@@ -205,14 +196,16 @@ function extractProductNodeVariants(
     }
 
     const offerPrice = extractOfferPrice(offer);
-    const offerCurrency = offerPrice !== null ? parseCurrency(offer.priceCurrency, defaultCurrency) : null;
+    const priceSpec = offer.priceSpecification as Record<string, unknown> | undefined;
+    const offerCurrency = offerPrice !== null
+      ? parseCurrency(offer.priceCurrency ?? priceSpec?.priceCurrency, defaultCurrency)
+      : null;
     const avail = parseSchemaAvailability(offer.availability);
     const offerShip = extractShippingFromJsonLd(
       offer.shippingDetails,
       offerCurrency || defaultCurrency,
       destinationCountry
     );
-    if (offerShip && !shipping) shipping = offerShip;
 
     const offerSku = extractStringField(offer, 'sku') || sku;
     const offerGtin = extractStringField(offer, 'gtin13') || extractStringField(offer, 'gtin') || gtin;
@@ -253,7 +246,7 @@ function extractProductNodeVariants(
     });
   }
 
-  return { variants, shipping, skus, mpns, gtins };
+  return { variants, skus, mpns, gtins };
 }
 
 /**
@@ -262,7 +255,7 @@ function extractProductNodeVariants(
  */
 export function extractFromJsonLd(
   rawBlocks: string[],
-  defaultCurrency: CurrencyCode = 'SEK',
+  defaultCurrency: CurrencyCode | null = 'SEK',
   destinationCountry: CountryCode = 'SE'
 ): JsonLdExtractionOutput {
   const out: JsonLdExtractionOutput = {
@@ -283,17 +276,19 @@ export function extractFromJsonLd(
     }
   }
 
-  while (queue.length > 0) {
+  // Use one product identity per page. Other top-level Product nodes often
+  // describe recommendations, not variants of the first product.
+  while (queue.length > 0 && !out.foundStructuredData) {
     const node = queue.shift();
     if (!node || typeof node !== 'object') continue;
     if (Array.isArray(node)) {
-      for (const item of node) queue.push(item);
+      queue.unshift(...node);
       continue;
     }
 
     const obj = node as Record<string, unknown>;
     if (Array.isArray(obj['@graph'])) {
-      for (const g of obj['@graph']) queue.push(g);
+      queue.unshift(...obj['@graph']);
     }
 
     const types = getTypes(obj);
@@ -328,9 +323,6 @@ export function extractFromJsonLd(
         out.identifiers.sku.push(...res.skus);
         out.identifiers.mpn.push(...res.mpns);
         out.identifiers.gtin.push(...res.gtins);
-        if (res.shipping && out.shipping.status === 'unknown') {
-          out.shipping = res.shipping;
-        }
       }
       continue;
     }
@@ -347,18 +339,19 @@ export function extractFromJsonLd(
       out.identifiers.sku.push(...res.skus);
       out.identifiers.mpn.push(...res.mpns);
       out.identifiers.gtin.push(...res.gtins);
-      if (res.shipping && out.shipping.status === 'unknown') {
-        out.shipping = res.shipping;
-      }
       continue;
     }
 
     // Recurse into wrapper objects (e.g. WebPage.mainEntity)
     if (obj.mainEntity && typeof obj.mainEntity === 'object') {
-      queue.push(obj.mainEntity);
+      queue.unshift(obj.mainEntity);
     }
   }
 
+  // Don't inherit a sibling's shipping destination or price when this offer has none.
+  if (out.variants.length === 1 && out.variants[0].shipping) {
+    out.shipping = out.variants[0].shipping;
+  }
   out.identifiers.sku = Array.from(new Set(out.identifiers.sku));
   out.identifiers.mpn = Array.from(new Set(out.identifiers.mpn));
   out.identifiers.gtin = Array.from(new Set(out.identifiers.gtin));

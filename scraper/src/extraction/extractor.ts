@@ -1,4 +1,6 @@
+import { isRetailerUrl } from '../../../shared/retailer-url.js';
 import type { BrowserContext, Page } from 'playwright';
+import { assertPageAccessible } from '../access.js';
 import { findNordicStoreByHostname } from '../discovery/nordic-stores.js';
 import type {
   CountryCode,
@@ -30,7 +32,7 @@ export interface RetailerAdapterOverride {
   /** Optional storefront JSON endpoint fetcher (e.g. Shopify `/products/<handle>.js`). */
   fetchStorefrontData?: (
     url: string,
-    defaultCurrency: CurrencyCode
+    defaultCurrency: CurrencyCode | null
   ) => Promise<{
     title?: string;
     brand?: string;
@@ -53,11 +55,12 @@ export const shopifyStorefrontAdapter: RetailerAdapterOverride = {
       return false;
     }
   },
-  async fetchStorefrontData(url: string, defaultCurrency: CurrencyCode) {
+  async fetchStorefrontData(url, defaultCurrency) {
     try {
       const u = new URL(url);
       const jsUrl = `${u.origin}${u.pathname}.js`;
       const res = await fetch(jsUrl, {
+        redirect: 'error',
         signal: AbortSignal.timeout(8000),
         headers: { Accept: 'application/json' },
       });
@@ -82,10 +85,38 @@ export const shopifyStorefrontAdapter: RetailerAdapterOverride = {
 export const RETAILER_ADAPTERS: RetailerAdapterOverride[] = [shopifyStorefrontAdapter];
 
 export function mergeShipping(primary: ShippingInfo, fallback: ShippingInfo): ShippingInfo {
+  if (primary.deliveryEligible === 'no' || fallback.deliveryEligible === 'no') {
+    return unknownShipping('no');
+  }
   if (primary.status !== 'unknown') return primary;
   if (fallback.status !== 'unknown') return fallback;
   if (primary.deliveryEligible !== 'unknown') return primary;
   return fallback;
+}
+
+// Only the final storefront can supply market and currency defaults. A Swedish
+// search result can redirect to a different country or international storefront.
+function storefront(url: string) {
+  const parsed = new URL(url);
+  const known = findNordicStoreByHostname(parsed.hostname);
+  const config = known?.productLinkPattern.test(parsed.origin + parsed.pathname) ? known : undefined;
+  const country = config?.country ?? inferCountryFromUrl(url);
+  return {
+    name: known?.name,
+    country,
+    currency: config?.currency ?? (country === 'SE' ? 'SEK' : null),
+  } as const;
+}
+
+function sameOriginProductUrl(href: string, base: string): string | undefined {
+  try {
+    const url = new URL(href, base);
+    if (url.protocol === 'https:' && url.origin === new URL(base).origin &&
+        !url.username && !url.password) return url.href;
+  } catch {
+    // Ignore malformed variant links.
+  }
+  return undefined;
 }
 
 /**
@@ -110,27 +141,23 @@ export function extractProductFromSnapshot(
   } = {}
 ): ExtractedProduct {
   const canonical = canonicalizeUrl(snapshot.url);
-  let hostname = '';
-  try {
-    hostname = new URL(canonical).hostname;
-  } catch {
-    // ignore
-  }
-  const knownStore = hostname ? findNordicStoreByHostname(hostname) : undefined;
+  const market = storefront(snapshot.url);
   const meaningfulHint =
     options.storeName && !/prisjakt|google shopping|unknown store/i.test(options.storeName)
       ? options.storeName
       : undefined;
-  const storeName = meaningfulHint || knownStore?.name || inferStoreNameFromUrl(canonical);
-  const storeCountry = options.storeCountry || knownStore?.country || inferCountryFromUrl(canonical);
-  const defaultCurrency = options.defaultCurrency || knownStore?.currency || 'SEK';
+  const storeName = market.name || meaningfulHint || inferStoreNameFromUrl(canonical);
+  const storeCountry = market.country;
+  const defaultCurrency = options.defaultCurrency ?? market.currency;
   const destinationCountry = options.destinationCountry || 'SE';
 
   const mechanismsUsed: ExtractionMechanism[] = [];
 
   const embedded = extractFromEmbeddedHtmlState(snapshot.rawHtml, defaultCurrency, canonical);
   const jsonLd = extractFromJsonLd(snapshot.jsonLdBlocks, defaultCurrency, destinationCountry);
-  const htmlRes = extractFromHtmlSnapshot(snapshot, defaultCurrency, destinationCountry);
+  const htmlRes = extractFromHtmlSnapshot(
+    snapshot, defaultCurrency, destinationCountry, storeCountry === destinationCountry
+  );
 
   let variants: ExtractedVariant[] = [];
 
@@ -139,10 +166,10 @@ export function extractProductFromSnapshot(
   // 2. Embedded App State (Shopify / WooCommerce / Next.js)
   // 3. JSON-LD (ProductGroup / Product Offer[])
   // 4. HTML DOM + Playwright interactive probing
-  if (options.adapterData && options.adapterData.variants.length > 0) {
+  if (options.adapterData?.variants.some((v) => v.currency)) {
     mechanismsUsed.push('retailer_adapter');
     variants = [...options.adapterData.variants];
-  } else if (embedded.foundState && embedded.variants.length > 0) {
+  } else if (embedded.foundState && (embedded.variants.some((v) => v.currency) || !jsonLd.variants.length)) {
     mechanismsUsed.push('embedded_state');
     variants = [...embedded.variants];
   } else if (jsonLd.foundStructuredData && jsonLd.variants.length > 0) {
@@ -200,10 +227,14 @@ export function extractProductFromSnapshot(
     }
   }
 
-  const shipping = mergeShipping(
-    jsonLd.shipping,
-    htmlRes.shipping.status !== 'unknown' ? htmlRes.shipping : unknownShipping(htmlRes.shipping.deliveryEligible)
-  );
+  const shipping = mergeShipping(jsonLd.shipping, htmlRes.shipping);
+  // Only keep links to variants on the storefront that supplied the price.
+  // Relative links from JSON-LD or embedded state need the original page URL.
+  variants = variants.flatMap((variant) => {
+    if (!variant.url) return [variant];
+    const url = sameOriginProductUrl(variant.url, snapshot.url);
+    return url ? [{ ...variant, url }] : [];
+  });
 
   const title =
     options.adapterData?.title ||
@@ -229,7 +260,7 @@ export function extractProductFromSnapshot(
     identifiers: jsonLd.identifiers,
     attributes: jsonLd.attributes,
     variants,
-    siblingLinks: htmlRes.siblingLinks,
+    siblingLinks: htmlRes.siblingLinks.filter((link) => sameOriginProductUrl(link.url, snapshot.url)),
     shipping,
     mechanismsUsed: Array.from(new Set(mechanismsUsed)),
     extractedAt: new Date().toISOString(),
@@ -384,39 +415,22 @@ export async function extractRetailerProductWithPlaywright(
     if (visited.has(initialCanon)) continue;
     visited.add(initialCanon);
 
-    const browser = context.browser();
-    const isolatedContext = browser
-      ? await browser.newContext({
-          locale: 'sv-SE',
-          timezoneId: 'Europe/Stockholm',
-          userAgent:
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        })
-      : null;
-    const page = await (isolatedContext || context).newPage();
+    const page = await context.newPage();
     try {
       const response = await page.goto(targetUrl, {
         waitUntil: 'domcontentloaded',
         timeout: timeoutMs,
       });
-      if (response && response.status() >= 400) {
-        throw new Error(`Retailer returned HTTP ${response.status()} for ${targetUrl}`);
-      }
+      await assertPageAccessible(page, response, 'Retailer');
 
       await dismissRetailerCookies(page);
       await page.waitForTimeout(1000);
 
+      if (!isRetailerUrl(page.url())) throw new Error('Invalid retailer redirect destination');
       const finalCanon = canonicalizeUrl(page.url());
       visited.add(finalCanon);
 
-      const knownStore = (() => {
-        try {
-          return findNordicStoreByHostname(new URL(finalCanon).hostname);
-        } catch {
-          return undefined;
-        }
-      })();
-      const currency = options.defaultCurrency || knownStore?.currency || 'SEK';
+      const currency = options.defaultCurrency ?? storefront(page.url()).currency;
 
       // Optional retailer-specific storefront API override (e.g. Shopify .js)
       let adapterData = null;
@@ -431,7 +445,7 @@ export async function extractRetailerProductWithPlaywright(
       const preliminary = extractProductFromSnapshot(snapshot, {
         storeName: options.storeName,
         storeCountry: options.storeCountry,
-        defaultCurrency: currency,
+        defaultCurrency: options.defaultCurrency,
         destinationCountry: spec.destinationCountry || 'SE',
         adapterData,
       });
@@ -452,7 +466,7 @@ export async function extractRetailerProductWithPlaywright(
           finalProduct = extractProductFromSnapshot(snapshot, {
             storeName: options.storeName,
             storeCountry: options.storeCountry,
-            defaultCurrency: currency,
+            defaultCurrency: options.defaultCurrency,
             destinationCountry: spec.destinationCountry || 'SE',
             adapterData,
             probedVariants: probed,
@@ -474,9 +488,6 @@ export async function extractRetailerProductWithPlaywright(
       }
     } finally {
       await page.close();
-      if (isolatedContext) {
-        await isolatedContext.close();
-      }
     }
   }
 
